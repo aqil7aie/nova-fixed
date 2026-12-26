@@ -12,7 +12,7 @@ WebView, so a working endpoint fails with "Could not reach ...". Nova already
 ships a native `NovaHttp` plugin, but it was only used for allow-listed
 built-in providers marked `cors: false` (NVIDIA only).
 
-## The patch (`nova-corsfix6.patch`, supersedes `nova-corsfix5.patch`)
+## The patch (`nova-corsfix7.patch`, supersedes `nova-corsfix6.patch`)
 
 - On Android, every remote HTTPS provider request goes native first through
   `NovaHttp` (streaming, cancellable) or Capacitor native HTTP. No
@@ -162,3 +162,14 @@ four times a second and capped. It also adds Arabic as a full interface
 language (Settings → Look → Language, saved, RTL, English untouched)
 and puts every top header flush at the top of the screen under the
 status bar, with no extra gap above it.
+
+## Boot safety (corsfix7)
+
+corsfix6 could exit on launch: Arabic interface translation walked the
+whole DOM synchronously inside a layout effect and re-translated on every
+single DOM mutation, freezing/killing the WebView on a weak phone when
+Arabic was the saved language. Translation and restore are now queued
+and processed in small time-sliced batches after first paint, mutations
+caused by translation itself are discarded, and any failure or unknown
+saved language falls back to English instead of taking the app down.
+Nothing else changes; saved data is untouched.
