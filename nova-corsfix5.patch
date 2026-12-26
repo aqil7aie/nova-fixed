@@ -86,7 +86,7 @@ index dbc59ec..a018c86 100644
    "scripts": {
      "dev": "vite",
 diff --git a/src/components/AiFill.jsx b/src/components/AiFill.jsx
-index 674081b..b516c1e 100644
+index 674081b..a1a55eb 100644
 --- a/src/components/AiFill.jsx
 +++ b/src/components/AiFill.jsx
 @@ -5,10 +5,10 @@ import { useLocalServers } from "./LocalServer.jsx";
@@ -162,7 +162,7 @@ index 674081b..b516c1e 100644
        }, async (h) => {
          watched.current.add(h.id);
          let phase = null;
-@@ -156,7 +172,39 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+@@ -156,7 +172,40 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
            onReasoning: (t) => { if (phase) h.phase(phase); setReasoning((r) => r + t); },
            onProgress: () => { if (phase) h.phase(phase); },
          });
@@ -195,6 +195,7 @@ index 674081b..b516c1e 100644
 +              kind, current: snapshot.current, instruction: snapshot.instruction,
 +              additionField: snapshot.additionField, part: snapshot.part,
 +              concurrency: writerIsLocal(settings) ? 1 : 3,
++              local: writerIsLocal(settings),
 +              retryDelayMs: writerIsLocal(settings) ? 1500 : 400,
 +              ask: askText, signal: h.signal, onPhase,
 +              onProgress: (pct) => h.progress(pct),
@@ -203,7 +204,7 @@ index 674081b..b516c1e 100644
          h.signal.throwIfAborted();
          /* an older finished result for this card is superseded */
          for (const previous of activity.get()) {
-@@ -170,8 +218,8 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+@@ -170,8 +219,8 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
      }
    };
  
@@ -214,7 +215,7 @@ index 674081b..b516c1e 100644
    const label = schema.label;
    const subtitle = running
      ? job.phase || "Writing…"
-@@ -220,12 +268,13 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+@@ -220,12 +269,13 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
                    {!running && <Button type="button" onClick={() => takeActivityResult(questionJob.id)}>Discard interview</Button>}
                  </div>
                ) : <>
@@ -231,7 +232,7 @@ index 674081b..b516c1e 100644
                    />
                  </Field>
  
-@@ -242,6 +291,37 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+@@ -242,6 +292,37 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
                    </div>
                  )}
  
@@ -269,7 +270,7 @@ index 674081b..b516c1e 100644
                  {current && (
                    <div className="space-y-1.5">
                      <p className="nv-label">Part</p>
-@@ -269,6 +349,11 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+@@ -269,6 +350,11 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
  
                  <Block>
                    <Row label="Written by" value={activityModelLabel(settings, writer)} onClick={() => setShowModel(true)} />
@@ -281,7 +282,7 @@ index 674081b..b516c1e 100644
                    <ToggleRow title="Interview questions" sub="It asks a few questions before it writes."
                      on={interview} onClick={() => { setInterview(!interview); store({ interview: !interview }); }} />
                    <div className="nv-set-pad">
-@@ -294,6 +379,7 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+@@ -294,6 +380,7 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
                      {fileError && <p role="alert" className="nv-form-error">{fileError}</p>}
                    </>}
                    </div>
@@ -289,7 +290,7 @@ index 674081b..b516c1e 100644
                  </Block>
                </>}
  
-@@ -323,13 +409,14 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+@@ -323,13 +410,14 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
                  </div>
                ) : (
                  <AccBtn
@@ -793,7 +794,7 @@ index a39f524..d824ea4 100644
    return { writerModels: { ...(settings?.writerModels || {}), [providerOf(settings).id]: id } };
  }
 diff --git a/src/lib/cardStudio.js b/src/lib/cardStudio.js
-index 5ba112e..a8aa14f 100644
+index 5ba112e..fe141c0 100644
 --- a/src/lib/cardStudio.js
 +++ b/src/lib/cardStudio.js
 @@ -1,6 +1,7 @@
@@ -816,7 +817,7 @@ index 5ba112e..a8aa14f 100644
    const answers = clarifications && `Interview answers (unanswered choices are yours):\n${JSON.stringify(clarifications)}`;
    const user = field ? partUser(schema, field, brief, context) : cardUser(schema, brief, context);
    const out = await askJson(field ? partSystem(schema, field, options) : cardSystem(schema, options),
-@@ -302,6 +306,605 @@ export async function writeCard({ kind, brief = "", current = null, part = null,
+@@ -302,6 +306,622 @@ export async function writeCard({ kind, brief = "", current = null, part = null,
    return { card, missing };
  }
  
@@ -895,11 +896,17 @@ index 5ba112e..a8aa14f 100644
 +}
 +
 +/* how many requests one text will take, for honest progress */
-+export function translationChunks(text) {
++export function translationChunks(text, limit = CHUNK_LIMIT) {
 +  const html = hasHtml(text);
 +  const prepared = html ? htmlToStructured(text).text : String(text || "");
-+  return chunkText(prepared).length;
++  return chunkText(prepared, limit).length;
 +}
++
++/* a local bridge (AIS: 2–3 requests a minute, queued) is asked as little
++   as possible: bigger chunks, and no separate glossary request when the
++   name list is short — the names ride in every request instead */
++export const chunkLimitFor = (local) => (local ? 6000 : CHUNK_LIMIT);
++export const glossaryPlanned = (nameCount, local) => nameCount > 0 && !(local && nameCount <= 8);
 +
 +/* every translatable string in the card, with where it lives. Section
 +   objects (the form's description/personality shape) are walked key by
@@ -1115,7 +1122,13 @@ index 5ba112e..a8aa14f 100644
 +/* The serious-translation engine shared by the card and by a single
 +   lorebook entry: identity/gender context and a name glossary built once,
 +   plain-text requests, audit with one named correction retry. */
-+async function makeTranslator(contextCard, ask, { onPhase, signal, retryDelayMs = 1500, namesCard = null, onUnitDone = null } = {}) {
++async function makeTranslator(contextCard, ask, { onPhase, signal, retryDelayMs = 1500, namesCard = null, onUnitDone = null, local = false, progress = null } = {}) {
++  const chunkLimit = chunkLimitFor(local);
++  /* progress names the field, the finished/total count, and — on a local
++     bridge — that the wait is the endpoint queue, not the interface */
++  const phase = (text) => onPhase?.(progress
++    ? `${text} · ${progress.done}/${progress.total}${local ? " · waiting on local bridge" : ""}`
++    : text);
 +  let successes = 0;
 +  let lastError = null;
 +  const timedOut = () => lastError?.name === "TimeoutError";
@@ -1148,9 +1161,9 @@ index 5ba112e..a8aa14f 100644
 +  const identity = identityOf(contextCard);
 +  const names = properNamesOf(namesCard || contextCard);
 +  let glossary = new Map();
-+  if (names.length) {
++  if (glossaryPlanned(names.length, local)) {
 +    signal?.throwIfAborted?.();
-+    onPhase?.("Preparing names…");
++    phase("Preparing names…");
 +    const gUser = `${identity.block}\nTransliterate these proper names into Arabic, one per line as "Name = Arabic spelling":\n<source>\n${names.join("\n")}\n</source>`;
 +    let gText = await askOnce(GLOSSARY_SYSTEM, gUser);
 +    glossary = parseGlossary(gText, names);
@@ -1164,7 +1177,12 @@ index 5ba112e..a8aa14f 100644
 +    if (glossary.size) successes += 1;
 +    onUnitDone?.(1);
 +  }
-+  const context = [identity.block, glossaryBlock(glossary)].filter(Boolean).join("\n");
++  const namesBlock = !glossary.size && names.length
++    ? ["<proper_names>", ...names,
++       "Transliterate each of these names into Arabic once and reuse exactly that spelling every time. Never leave a proper name in Latin letters.",
++       "</proper_names>"].join("\n")
++    : "";
++  const context = [identity.block, glossaryBlock(glossary), namesBlock].filter(Boolean).join("\n");
 +
 +  /* one chunk, audited: a clear violation (or an empty/refused reply) is
 +     retried once with the violation named; still bad means the caller
@@ -1192,11 +1210,11 @@ index 5ba112e..a8aa14f 100644
 +    const masked = html ? text : text.replace(/!\[[^\]]*\]\(https:\/\/[^)\s]+\)/gi,
 +      (m) => `⟦MDIMG${mdImages.push(m) - 1}⟧`);
 +    const prepared = html ? htmlToStructured(text) : { text: masked, images: [], links: [], colors: [] };
-+    const chunks = chunkText(prepared.text);
++    const chunks = chunkText(prepared.text, chunkLimit);
 +    const done = [];
 +    for (const [i, chunk] of chunks.entries()) {
 +      signal?.throwIfAborted?.();
-+      onPhase?.(`Translating ${label.toLowerCase()}${chunks.length > 1 ? ` (${i + 1}/${chunks.length})` : ""}…`);
++      phase(`Translating ${label.toLowerCase()}${chunks.length > 1 ? ` part ${i + 1}/${chunks.length}` : ""}…`);
 +      const user = `${context}\nField: ${label} (${field})\nTranslate this text completely, skipping nothing, every point with the same meaning:\n<source>\n${chunk.text}\n</source>`;
 +      const out = await askAudited(user, chunk.text);
 +      if (!out) { onChunkDone?.(chunks.length - i); return null; }
@@ -1247,7 +1265,7 @@ index 5ba112e..a8aa14f 100644
 +
 +/* `ask(system, user)` is a plain-text transport (completeText): it resolves
 +   to the reply text or { text }. Returns { card, untranslated: [fieldKeys] }. */
-+export async function translateCard({ kind, current, instruction = "", additionField = null, part = null, concurrency = 1, ask, onPhase, onProgress, signal, retryDelayMs = 1500 }) {
++export async function translateCard({ kind, current, instruction = "", additionField = null, part = null, concurrency = 1, local = false, ask, onPhase, onProgress, signal, retryDelayMs = 1500 }) {
 +  const schema = AI_SCHEMAS[kind];
 +  if (!schema) throw new Error("Unknown card kind.");
 +  const scope = part && fieldOf(schema, part) ? part : null;
@@ -1292,18 +1310,18 @@ index 5ba112e..a8aa14f 100644
 +     guessed from one reply's length, which sat at 5% for minutes */
 +  const scopedNames = scope
 +    ? { name: card.name, [scope]: card[scope] } : card;
-+  const total = (properNamesOf(scopedNames).length ? 1 : 0)
-+    + [...groups.values()].reduce((n, g) => n + translationChunks(g.text), 0)
++  const total = (glossaryPlanned(properNamesOf(scopedNames).length, local) ? 1 : 0)
++    + [...groups.values()].reduce((n, g) => n + translationChunks(g.text, chunkLimitFor(local)), 0)
 +    + (tagIndexes.length ? 1 : 0) + (wantAddition ? 1 : 0);
-+  let doneUnits = 0;
++  const progress = { done: 0, total };
 +  const unitDone = (n = 1) => {
-+    doneUnits = Math.min(total, doneUnits + n);
-+    if (total) onProgress?.(Math.round(doneUnits / total * 100), doneUnits, total);
++    progress.done = Math.min(total, progress.done + n);
++    if (total) onProgress?.(Math.round(progress.done / total * 100), progress.done, total);
 +  };
 +  onProgress?.(0, 0, total);
 +
 +  const translator = await makeTranslator(card, ask, {
-+    onPhase, signal, retryDelayMs, namesCard: scopedNames, onUnitDone: unitDone,
++    onPhase, signal, retryDelayMs, namesCard: scopedNames, onUnitDone: unitDone, local, progress,
 +  });
 +  const { identity, glossary, context, askOnce, askField, translateText } = translator;
 +
@@ -1321,7 +1339,7 @@ index 5ba112e..a8aa14f 100644
 +     the character's gender stated so adjectives agree */
 +  if (tagIndexes.length) jobs.push(async () => {
 +    signal?.throwIfAborted?.();
-+    onPhase?.("Translating tags…");
++    onPhase?.(`Translating tags… · ${progress.done}/${progress.total}${local ? " · waiting on local bridge" : ""}`);
 +    const source = tagIndexes.map(([t]) => t.trim()).join("\n");
 +    const genderRule = identity.gender === "female"
 +      ? "The character is female: every tag describing her must use feminine Arabic forms, never masculine."
@@ -1366,7 +1384,7 @@ index 5ba112e..a8aa14f 100644
 +  if (wantAddition) {
 +    signal?.throwIfAborted?.();
 +    const field = fieldOf(schema, additionField);
-+    onPhase?.(`Adding to ${field.label.toLowerCase()}…`);
++    onPhase?.(`Adding to ${field.label.toLowerCase()}… · ${progress.done}/${progress.total}${local ? " · waiting on local bridge" : ""}`);
 +    const existing = card[additionField] || "";
 +    const existingText = hasHtml(existing) ? htmlToStructured(existing).text : existing;
 +    const user = [
@@ -1390,7 +1408,7 @@ index 5ba112e..a8aa14f 100644
 +   name glossary; activation keys keep their originals and gain Arabic
 +   equivalents; numeric/boolean settings are never touched. A failed part
 +   keeps its original and is named in `failed`. */
-+export async function translateLoreEntry({ entry, card: cardContext = {}, ask, onPhase, signal, retryDelayMs = 1500 }) {
++export async function translateLoreEntry({ entry, card: cardContext = {}, ask, onPhase, signal, retryDelayMs = 1500, local = false }) {
 +  const out = JSON.parse(JSON.stringify(entry || {}));
 +  const title = String(out.comment || out.name || out.title || "").trim();
 +  const label = title || "lorebook entry";
@@ -1398,7 +1416,7 @@ index 5ba112e..a8aa14f 100644
 +    ...cardContext,
 +    scenario: [cardContext.scenario, title, out.content].filter(Boolean).join("\n"),
 +  };
-+  const translator = await makeTranslator(contextCard, ask, { onPhase, signal, retryDelayMs });
++  const translator = await makeTranslator(contextCard, ask, { onPhase, signal, retryDelayMs, local });
 +  const failed = [];
 +  if (title) {
 +    const text = await translator.translateText(`Lorebook entry: ${label}`, "lorebook", title);
@@ -1422,7 +1440,7 @@ index 5ba112e..a8aa14f 100644
  /* ---------- jobs ---------- */
  
  /* A studio job belongs to one kind and one item: owner.itemId is the card
-@@ -311,6 +914,9 @@ export const cardJobOf = (j, kind, itemId) => j.owner?.cardKind === kind && (j.o
+@@ -311,6 +931,9 @@ export const cardJobOf = (j, kind, itemId) => j.owner?.cardKind === kind && (j.o
  /* A finished job's result as form values: { part, values }. Results from
     writeCard are tagged; anything else (an older job) is read as a card. */
  export function resultFill(kind, result) {
@@ -2851,10 +2869,10 @@ index 253ac10..1e45a33 100644
  
 diff --git a/tests/translateScope.test.jsx b/tests/translateScope.test.jsx
 new file mode 100644
-index 0000000..17a18f5
+index 0000000..8d0f0ed
 --- /dev/null
 +++ b/tests/translateScope.test.jsx
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,132 @@
 +// @vitest-environment jsdom
 +/* corsfix5: Faithful translation hides nothing. Part, Interview questions
 +   and the writing prompt (Custom included) stay visible; Part scopes the
@@ -2970,6 +2988,22 @@ index 0000000..17a18f5
 +  expect(out.card.scenario).toBe("Old");
 +  expect(out.untranslated).toContain("scenario");
 +  expect(out.card.description).not.toBe("Desc");
++});
++
++it("local bridge: fewer requests, honest waiting progress, never parallel", async () => {
++  const phases = [];
++  let glossaryCalls = 0;
++  const localAsk = async (system, user) => {
++    if (system.includes("transliterate proper names")) glossaryCalls += 1;
++    return ask(system, user);
++  };
++  const out = await translateCard({
++    kind: "characters", current, concurrency: 1, local: true, ask: localAsk, retryDelayMs: 0,
++    onPhase: (p) => phases.push(p),
++  });
++  expect(out.untranslated).toEqual([]);
++  expect(glossaryCalls).toBe(0); /* short name list rides in context, no extra request */
++  expect(phases.some((p) => /Translating .+ · \d+\/\d+ · waiting on local bridge/.test(p))).toBe(true);
 +});
 diff --git a/tests/translateSerious.test.js b/tests/translateSerious.test.js
 new file mode 100644
