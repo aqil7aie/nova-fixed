@@ -12,7 +12,7 @@ WebView, so a working endpoint fails with "Could not reach ...". Nova already
 ships a native `NovaHttp` plugin, but it was only used for allow-listed
 built-in providers marked `cors: false` (NVIDIA only).
 
-## The patch (`nova-corsfix1.patch`)
+## The patch (`nova-corsfix2.patch`, supersedes `nova-corsfix1.patch`)
 
 - On Android, every remote HTTPS provider request goes native first through
   `NovaHttp` (streaming, cancellable) or Capacitor native HTTP. No
@@ -39,3 +39,18 @@ Loopback HTTP providers (for example AIS Companion served by Neconyan at
 HTTP only to loopback. Nova Bridge on port 5005 stays on `fetch` so its
 pairing flow is untouched. The AIS server lives and dies with Neconyan, so
 Neconyan must be running when that endpoint is tested.
+
+## Faithful translation (corsfix2)
+
+An extra mode inside Fill with AI, off unless chosen; the creative
+whole-card write, single-part rewrite and interview questions are unchanged.
+Faithful translation translates every non-empty field into Arabic on its own
+request (long fields in chunks) — including system prompt, post-history
+instructions, creator notes, all greetings, tags and example dialogue. Empty
+fields stay empty; nothing is templated, compressed or invented, and
+duplicated Janitor fields are each translated as stored. A non-empty field
+is never erased by an empty result: the request retries once, then the
+original is kept and the field is named in a warning. Description images
+(`<img>` tags) are masked before the request and restored verbatim, link and
+position intact. An optional user addition (for example «ضيف سيناريو جديد»)
+is generated separately and appended to the one named field only.
