@@ -33,3 +33,9 @@ The GitHub Actions workflow clones upstream at the pinned commit, applies
 the patch, builds the web app, syncs Capacitor and assembles an unsigned
 release APK. The APK is signed locally with a fixed key so updates install
 over each other.
+
+Loopback HTTP providers (for example AIS Companion served by Neconyan at
+`http://127.0.0.1:41892/v1`) also go native; the Java plugin allows plain
+HTTP only to loopback. Nova Bridge on port 5005 stays on `fetch` so its
+pairing flow is untouched. The AIS server lives and dies with Neconyan, so
+Neconyan must be running when that endpoint is tested.
