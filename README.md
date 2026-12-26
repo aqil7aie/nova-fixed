@@ -123,7 +123,11 @@ Bridge stay sequential and are asked as little as possible — ~6000-character
 chunks and no separate glossary request for a short name list, because the
 AIS bridge allows only 2–3 requests a minute and queues the rest; the
 progress line names the field, the finished/total count and the local
-bridge wait, so a queue stall reads as a queue stall, not a frozen panel,
+bridge wait, so a queue stall reads as a queue stall, not a frozen panel;
+opening labels go in one combined request and opening texts are numbered
+(33 openings read as 33, not as a hang or a lorebook), and the progress
+row keeps the current field, count and elapsed seconds visible between
+fields even when the endpoint streams no thinking,
 retries happen only on a clear audit violation or an empty/refused reply
 and never after a timeout, each request has its own deadline (90s remote,
 180s local) with clean cancellation, and progress counts finished units
