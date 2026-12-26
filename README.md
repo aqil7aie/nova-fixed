@@ -12,7 +12,7 @@ WebView, so a working endpoint fails with "Could not reach ...". Nova already
 ships a native `NovaHttp` plugin, but it was only used for allow-listed
 built-in providers marked `cors: false` (NVIDIA only).
 
-## The patch (`nova-corsfix4.patch`, supersedes `nova-corsfix3.patch`)
+## The patch (`nova-corsfix5.patch`, supersedes `nova-corsfix4.patch`)
 
 - On Android, every remote HTTPS provider request goes native first through
   `NovaHttp` (streaming, cancellable) or Capacitor native HTTP. No
@@ -102,3 +102,25 @@ renders as a real sanitised https image in the first chat bubble and in
 the editor preview (previously plain bubbles printed the markup and the
 display-script sanitiser forbade img), sized to the bubble, and faithful
 translation keeps Markdown pictures in place.
+
+## Interface restored and translation speed (corsfix5)
+
+Faithful translation hides nothing any more: the Part buttons (Whole card
+and every field), Interview questions and the writing prompt with Custom
+stay visible exactly as in the creative mode, because the mode is an extra
+switch, not a different panel. Part also scopes translation — Whole card
+translates everything, one chosen field translates alone — with Whole card
+the default. The optional-addition chips still appear only once an
+addition is written, with no default field, and the panel returns to
+normal after a translation ends.
+
+Translation was stalling because every field and ~2000-character chunk was
+one sequential request (glossary first, audit retries with pauses), and the
+percent was guessed from one reply's length against its token cap, so it
+sat at 5% for minutes. Chunks are now ~4000 characters of plain text,
+remote endpoints run three fields at once while local endpoints and Nova
+Bridge (the AIS bridge allows 2–3 requests a minute) stay sequential,
+retries happen only on a clear audit violation or an empty/refused reply
+and never after a timeout, each request has its own deadline (90s remote,
+180s local) with clean cancellation, and progress counts finished units
+(glossary, chunks, tags, addition) so it moves with every field done.
