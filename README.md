@@ -153,3 +153,12 @@ already-Arabic entry was resent and could be rewritten; per-entry
 translation truncated long entries at 4000 tokens with no deadline and
 no local-bridge rules; and editing an entry while it translated was
 silently overwritten by the result.
+
+The same build fixes a crash reported on the previous update: streamed
+thinking during translation appended every token to React state and grew
+an unbounded string in the DOM, re-rendering the panel per token until
+the WebView was killed on a big card. Thinking is now buffered, flushed
+four times a second and capped. It also adds Arabic as a full interface
+language (Settings → Look → Language, saved, RTL, English untouched)
+and puts every top header flush at the top of the screen under the
+status bar, with no extra gap above it.
