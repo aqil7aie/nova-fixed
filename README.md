@@ -12,7 +12,7 @@ WebView, so a working endpoint fails with "Could not reach ...". Nova already
 ships a native `NovaHttp` plugin, but it was only used for allow-listed
 built-in providers marked `cors: false` (NVIDIA only).
 
-## The patch (`nova-corsfix7.patch`, supersedes `nova-corsfix6.patch`)
+## The patch (`nova-corsfix8.patch`, supersedes `nova-corsfix7.patch`)
 
 - On Android, every remote HTTPS provider request goes native first through
   `NovaHttp` (streaming, cancellable) or Capacitor native HTTP. No
@@ -158,10 +158,9 @@ The same build fixes a crash reported on the previous update: streamed
 thinking during translation appended every token to React state and grew
 an unbounded string in the DOM, re-rendering the panel per token until
 the WebView was killed on a big card. Thinking is now buffered, flushed
-four times a second and capped. It also adds Arabic as a full interface
-language (Settings → Look → Language, saved, RTL, English untouched)
-and puts every top header flush at the top of the screen under the
-status bar, with no extra gap above it.
+four times a second and capped. It also puts every top header flush at the top of the screen under the
+status bar, with no extra gap above it. (It briefly added Arabic as a
+full interface language; that was removed again in corsfix8, below.)
 
 ## Boot safety (corsfix7)
 
@@ -173,3 +172,14 @@ and processed in small time-sliced batches after first paint, mutations
 caused by translation itself are discarded, and any failure or unknown
 saved language falls back to English instead of taking the app down.
 Nothing else changes; saved data is untouched.
+
+## Arabic interface removed (corsfix8)
+
+The app still exited on launch after corsfix7, so at the owner's order
+the Arabic interface translation is removed completely: the dictionary,
+the DOM observer, all i18n code and the Language setting are gone, and a
+saved Arabic language value is simply ignored — the interface is English
+exactly as before corsfix6, with nothing new on the boot path. Everything
+else from corsfix6 stays: the merged card-and-lorebook translation, the
+lore-translation fault fixes, the streamed-thinking buffering and the
+flush top header.
