@@ -411,8 +411,30 @@ index 62a6f2e..171540d 100644
          : <p className="nv-ed-empty">Nothing matches.</p>}
    </>;
    const fields = open && <EntryFields key={open.id} e={open} set={(patch) => setEntry(open.id, patch)} onDelete={() => dropEntry(open)} />;
+diff --git a/src/components/RP.jsx b/src/components/RP.jsx
+index bae5d30..70c5388 100644
+--- a/src/components/RP.jsx
++++ b/src/components/RP.jsx
+@@ -1,10 +1,15 @@
+ import React from "react";
+ import { RP_SPAN, hideNotes, tidyRP } from "../lib/text.js";
+-import { displayHtml } from "../lib/html.js";
++import { displayHtml, greetingHtml, hasGreetingImage } from "../lib/html.js";
+ 
+ /* `display` is the active prompt's display regex (html.js), with the
+    message's role and depth; with none, the text is shown as text. */
+-export const RP = React.memo(function RP({ text, display, role = "assistant", depth = 0 }) {
++export const RP = React.memo(function RP({ text, display, role = "assistant", depth = 0, opening = false }) {
++  /* an opening's pictures show as pictures, sanitised https only */
++  if (opening && hasGreetingImage(text)) {
++    const html = greetingHtml(text);
++    if (html != null) return <div className="nv-html nv-greeting" dangerouslySetInnerHTML={{ __html: html }} />;
++  }
+   if (display?.length) {
+     const html = displayHtml(text, display, role, depth);
+     if (html != null) return <div className="nv-html nv-pv" dangerouslySetInnerHTML={{ __html: html }} />;
 diff --git a/src/components/forms.jsx b/src/components/forms.jsx
-index 1f436c8..65ff955 100644
+index 1f436c8..49ad0c6 100644
 --- a/src/components/forms.jsx
 +++ b/src/components/forms.jsx
 @@ -16,6 +16,36 @@ import { calculateCardTokens, formatTokens } from "../lib/tokens.js";
@@ -420,7 +442,7 @@ index 1f436c8..65ff955 100644
  import { DESCRIPTION, PERSONALITY, dialogueEntries, dialogueText, profileSections, profileText, strings } from "../lib/characterTemplate.js";
  import { EntryList, ProfileFields } from "./CharacterProfile.jsx";
 +import { hasHtml, htmlToStructured, structuredToHtml } from "../lib/janitor.js";
-+import { cardPreviewHtml } from "../lib/html.js";
++import { cardPreviewHtml, greetingHtml, hasGreetingImage } from "../lib/html.js";
 +
 +/* A Janitor description/notes field: the author's design (images, colours,
 +   links) shown formatted in a sanitised preview, never as raw HTML in the
@@ -452,7 +474,36 @@ index 1f436c8..65ff955 100644
  
  /* the first words of a text, for its row */
  const firstWords = (text) => String(text || "").replace(/[*_#>`]/g, "").replace(/\s+/g, " ").trim().slice(0, 140);
-@@ -229,7 +259,9 @@ export function CharacterForm({ initial, settings, onSave, onSettings, onClose }
+@@ -35,6 +65,13 @@ const usePutBack = (rows, onChange) => {
+    One opening is the normal case: a single box with no numbering and no
+    name. From the second one on they are rows with their first words, in the
+    order the chat offers them; an unnamed one is numbered there too. */
++/* an opening's pictures, shown as they will appear in the chat */
++function GreetingPreview({ text }) {
++  const html = useMemo(() => (hasGreetingImage(text) ? greetingHtml(text) : null), [text]);
++  if (!html) return null;
++  return <div className="nv-card-html" dir="auto" aria-label="Opening preview" dangerouslySetInnerHTML={{ __html: html }} />;
++}
++
+ export function GreetingsEditor({ value, onChange, single = "First message", plural = "Openings", placeholder, hint }) {
+   const rows = value?.length ? value : [{ id: "new", label: "", text: "" }];
+   const many = rows.length > 1;
+@@ -58,9 +95,13 @@ export function GreetingsEditor({ value, onChange, single = "First message", plu
+           fields={(g, i) => <>
+             <TextField line label="Name" value={g.label} onChange={(v) => patch(i, "label", v)} placeholder="Late for the train" />
+             <TextField label="Text" rows={5} value={g.text} onChange={(v) => patch(i, "text", v)} placeholder={placeholder} />
++            <GreetingPreview text={g.text} />
+           </>} />
+       </> : (
+-        <TextField label={single} ai="greetings" rows={5} value={rows[0].text} onChange={(v) => patch(0, "text", v)} placeholder={placeholder} hint={hint} />
++        <>
++          <TextField label={single} ai="greetings" rows={5} value={rows[0].text} onChange={(v) => patch(0, "text", v)} placeholder={placeholder} hint={hint} />
++          <GreetingPreview text={rows[0].text} />
++        </>
+       )}
+       <Button type="button" icon={Plus} onClick={add}>Add another opening</Button>
+     </div>
+@@ -229,7 +270,9 @@ export function CharacterForm({ initial, settings, onSave, onSettings, onClose }
      { id: "about", title: "About", body: <>
        {advanced
          ? <ProfileFields fields={DESCRIPTION} value={f.description} onChange={(v) => set("description", v)} />
@@ -463,7 +514,7 @@ index 1f436c8..65ff955 100644
              placeholder="How they look, their past, their habits, the way they speak" />}
        <Block>
          <ToggleRow title="Advanced" sub="Description, personality and example talk as separate fields" on={advanced} onClick={() => setAdvanced(!advanced)} />
-@@ -273,7 +305,10 @@ export function CharacterForm({ initial, settings, onSave, onSettings, onClose }
+@@ -273,7 +316,10 @@ export function CharacterForm({ initial, settings, onSave, onSettings, onClose }
      { id: "lorebook", title: "Lorebook", note: book || null, body:
        <BookRow book={f.lorebook} onOpen={() => setEditBook(true)} /> },
      { id: "notes", title: "Notes", body:
@@ -475,7 +526,7 @@ index 1f436c8..65ff955 100644
          placeholder="For whoever plays this card" hint="Shown to you, never sent to the model." /> },
      { id: "look", title: "Look", body: <>
        <ThemeSection theme={f.theme} onChange={(t) => set("theme", t)} />
-@@ -320,6 +355,8 @@ export function CharacterForm({ initial, settings, onSave, onSettings, onClose }
+@@ -320,6 +366,8 @@ export function CharacterForm({ initial, settings, onSave, onSettings, onClose }
        {editBook && (
          <LorebookForm
            initial={f.lorebook}
@@ -484,7 +535,7 @@ index 1f436c8..65ff955 100644
            embeddedIn={f.name || "This character"}
            title={`${f.name || "Character"} lorebook`}
            onSave={(b) => { setF((p) => withBook(p, b)); setEditBook(false); }}
-@@ -627,6 +664,8 @@ export function UniverseForm({ initial, existingCharacters, settings, onSave, on
+@@ -627,6 +675,8 @@ export function UniverseForm({ initial, existingCharacters, settings, onSave, on
        {editBook && (
          <LorebookForm
            initial={f.lorebook}
@@ -692,7 +743,7 @@ index a39f524..11d0f4d 100644
  
  /* A request to the active provider. Nova Bridge moves when the router gives
 diff --git a/src/lib/cardStudio.js b/src/lib/cardStudio.js
-index 5ba112e..4b6e93d 100644
+index 5ba112e..2eba159 100644
 --- a/src/lib/cardStudio.js
 +++ b/src/lib/cardStudio.js
 @@ -1,6 +1,7 @@
@@ -715,7 +766,7 @@ index 5ba112e..4b6e93d 100644
    const answers = clarifications && `Interview answers (unanswered choices are yours):\n${JSON.stringify(clarifications)}`;
    const user = field ? partUser(schema, field, brief, context) : cardUser(schema, brief, context);
    const out = await askJson(field ? partSystem(schema, field, options) : cardSystem(schema, options),
-@@ -302,6 +306,547 @@ export async function writeCard({ kind, brief = "", current = null, part = null,
+@@ -302,6 +306,555 @@ export async function writeCard({ kind, brief = "", current = null, part = null,
    return { card, missing };
  }
  
@@ -1071,7 +1122,12 @@ index 5ba112e..4b6e93d 100644
 +  /* one text, chunked and audited; null means keep the original whole */
 +  const translateText = async (label, field, text) => {
 +    const html = hasHtml(text);
-+    const prepared = html ? htmlToStructured(text) : { text, images: [], links: [], colors: [] };
++    /* Markdown pictures in an opening keep their exact place and address:
++       masked as placeholders before translation, restored after */
++    const mdImages = [];
++    const masked = html ? text : text.replace(/!\[[^\]]*\]\(https:\/\/[^)\s]+\)/gi,
++      (m) => `⟦MDIMG${mdImages.push(m) - 1}⟧`);
++    const prepared = html ? htmlToStructured(text) : { text: masked, images: [], links: [], colors: [] };
 +    const chunks = chunkText(prepared.text);
 +    const done = [];
 +    for (const [i, chunk] of chunks.entries()) {
@@ -1083,7 +1139,10 @@ index 5ba112e..4b6e93d 100644
 +      done.push(out + chunk.sep);
 +    }
 +    const joined = done.join("");
-+    return html ? structuredToHtml(joined, prepared) : joined;
++    if (html) return structuredToHtml(joined, prepared);
++    let restored = joined.replace(/⟦MDIMG(\d+)⟧/g, (m, n) => mdImages[Number(n)] ?? m);
++    mdImages.forEach((img, n) => { if (!restored.includes(img)) restored += `\n${img}`; });
++    return restored;
 +  };
 +
 +  /* activation keys: originals kept, Arabic equivalents appended beside
@@ -1298,10 +1357,10 @@ index 210ce2d..32734d1 100644
      personality: macros(f.personality).trim(),
      greetings,
 diff --git a/src/lib/html.js b/src/lib/html.js
-index 802330b..1423af7 100644
+index 802330b..34b9941 100644
 --- a/src/lib/html.js
 +++ b/src/lib/html.js
-@@ -220,3 +220,38 @@ function rulesId(rules) {
+@@ -220,3 +220,59 @@ function rulesId(rules) {
    if (!id) ruleIds.set(rules, (id = nextRulesId++));
    return id;
  }
@@ -1326,8 +1385,9 @@ index 802330b..1423af7 100644
 +        node.setAttribute("rel", "noopener noreferrer");
 +      }
 +      if (node.tagName === "IMG") {
++        if (!/^https:\/\//i.test(node.getAttribute("src") || "")) { node.remove(); return; }
 +        node.setAttribute("loading", "lazy");
-+        node.setAttribute("style", "max-width:100%;height:auto;border-radius:12px");
++        node.setAttribute("style", "max-width:100%;height:auto;max-height:60dvh;object-fit:contain;border-radius:12px");
 +      }
 +    });
 +  }
@@ -1339,6 +1399,26 @@ index 802330b..1423af7 100644
 +    ALLOWED_URI_REGEXP: /^https:\/\//i,
 +    FORCE_BODY: true,
 +  });
++}
++
++/* An opening message's pictures: card authors put <img> tags and Markdown
++   images in greetings, and neither showed — plain bubbles printed the
++   markup and the display-script sanitiser forbids img. An opening is the
++   card author's own showcase like the description, so https images are
++   shown, sanitised the same way (no scripts, no handlers, https only),
++   sized to the bubble so scrolling is not broken. */
++export const hasGreetingImage = (text) =>
++  /<img\b[^>]*\bsrc\s*=\s*["']https:\/\//i.test(String(text || ""))
++  || /!\[[^\]]*\]\(https:\/\/[^)\s]+\)/i.test(String(text || ""));
++export function greetingHtml(text) {
++  const withImgs = String(text || "").replace(
++    /!\[([^\]]*)\]\((https:\/\/[^)\s]+)\)/gi,
++    (m, alt, src) => `<img src="${src}" alt="${alt.replace(/"/g, "")}">`);
++  const styled = withImgs
++    .split(/(<[^>]*>)/)
++    .map((part, i) => (i % 2 ? part : asterisks(part)))
++    .join("");
++  return cardPreviewHtml(styled);
 +}
 diff --git a/src/lib/janitor.js b/src/lib/janitor.js
 new file mode 100644
@@ -1779,6 +1859,43 @@ index 3ac3724..9118d4a 100644
            {d.tagline && <p className="lib-line whitespace-pre-wrap break-words">{d.tagline}</p>}
            <div className="lib-actions">
              {mine
+diff --git a/src/pages/chat/MessageRow.jsx b/src/pages/chat/MessageRow.jsx
+index fe83092..a2766b3 100644
+--- a/src/pages/chat/MessageRow.jsx
++++ b/src/pages/chat/MessageRow.jsx
+@@ -147,7 +147,7 @@ function RowBody({
+   const outcome = !!m.outcome && !editing;
+   const split = !editing && !!segs && (voiced ? segs.length > 1 || !!segs[0]?.name : manyVoices(m.content));
+   const live = (playLive ?? isLast) && !busy;
+-  const body = (content, who) => <StoryText m={content === m.content ? m : { ...m, content }} look={who ? { ...look, display: displayFor(look.display, who) } : look} depth={depth} actions={actions} />;
++  const body = (content, who) => <StoryText m={content === m.content ? m : { ...m, content }} look={who ? { ...look, display: displayFor(look.display, who) } : look} depth={depth} actions={actions} opening={greetCount > 0} />;
+   const extras = (
+     <>
+       {m.images && m.images.length > 0 && <MessageImages images={m.images} onPreview={preview} />}
+diff --git a/src/pages/chat/StoryText.jsx b/src/pages/chat/StoryText.jsx
+index e1fb185..a7f5f26 100644
+--- a/src/pages/chat/StoryText.jsx
++++ b/src/pages/chat/StoryText.jsx
+@@ -21,16 +21,16 @@ import { Drain, GameCard, Head, card, cardStyle, useCountdown } from "./Game.jsx
+    is still arriving (half a tag is held back). `actions` (ChatPage
+    rowActions): openPhone, playPick, playQte, playBuy, playGame,
+    designGame, playStory. */
+-export function StoryText({ m, look, depth, actions, streaming = false }) {
++export function StoryText({ m, look, depth, actions, streaming = false, opening = false }) {
+   const text = String(m.content || "");
+   const display = look?.display;
+-  if (!hasStoryTags(text)) return <RP text={text} display={display} role={m.role} depth={depth} />;
++  if (!hasStoryTags(text)) return <RP text={text} display={display} role={m.role} depth={depth} opening={opening} />;
+ 
+   const out = [];
+   let phoneIdx = 0;
+   const tags = phoneTags(text);
+   storyParts(text, { streaming }).forEach((p, i) => {
+-    if (p.type === "text") { out.push(<RP key={`t${i}`} text={p.text.trim()} display={display} role={m.role} depth={depth} />); return; }
++    if (p.type === "text") { out.push(<RP key={`t${i}`} text={p.text.trim()} display={display} role={m.role} depth={depth} opening={opening} />); return; }
+     if (p.type === "phone") { const t = tags[phoneIdx++]; if (t) out.push(<PhoneTag key={`p${i}`} tag={t} onOpen={() => actions?.openPhone?.(t.kind === "post" ? { app: "murmur" } : { app: "messages" })} />); return; }
+     /* gains and losses are gathered under the turn, person by person (TurnStats) */
+     if (p.type === "popup") out.push(<Popup key={`u${i}`} part={p} />);
 diff --git a/src/pages/library/Profile.jsx b/src/pages/library/Profile.jsx
 index 6ba18b0..761bfb0 100644
 --- a/src/pages/library/Profile.jsx
@@ -2158,6 +2275,78 @@ index 0000000..9abd5b1
 +    expect(src).not.toContain("withMorph");
 +    expect(src).not.toContain("morphFrom");
 +    expect(src).toContain("listScroll");
++  });
++});
+diff --git a/tests/greetingImages.test.jsx b/tests/greetingImages.test.jsx
+new file mode 100644
+index 0000000..e63f5e3
+--- /dev/null
++++ b/tests/greetingImages.test.jsx
+@@ -0,0 +1,66 @@
++// @vitest-environment jsdom
++/* Opening pictures: <img> and Markdown images in a greeting show as real
++   sanitised https images in the chat bubble and the editor preview, and
++   survive faithful translation in place. */
++import React, { act } from "react";
++import { createRoot } from "react-dom/client";
++import { afterEach, describe, expect, it, vi } from "vitest";
++import { RP } from "../src/components/RP.jsx";
++import { GreetingsEditor } from "../src/components/forms.jsx";
++import { greetingHtml, hasGreetingImage } from "../src/lib/html.js";
++import { translateCard } from "../src/lib/cardStudio.js";
++
++globalThis.IS_REACT_ACT_ENVIRONMENT = true;
++let host, root;
++const render = async (node) => {
++  host = document.body.appendChild(document.createElement("div"));
++  root = createRoot(host);
++  await act(async () => root.render(node));
++};
++afterEach(() => { act(() => root?.unmount()); host?.remove(); document.body.innerHTML = ""; });
++
++const IMG = "https://ella.janitorai.com/bot-avatars/x.webp";
++
++describe("greeting images", () => {
++  it("sanitises: https img and Markdown kept, handlers and http dropped", () => {
++    const html = greetingHtml(`Hi <img src="${IMG}" onerror="evil()"> ![her](${IMG}) <img src="http://bad.example/x.png"> <script>evil()</script>`);
++    expect(html).toContain(`src="${IMG}"`);
++    expect(html.match(/<img/g)).toHaveLength(2);
++    expect(html).not.toContain("onerror");
++    expect(html).not.toContain("http://bad.example");
++    expect(html).not.toContain("script");
++    expect(html).toContain("max-width:100%");
++    expect(hasGreetingImage(`![x](${IMG})`)).toBe(true);
++    expect(hasGreetingImage("plain text")).toBe(false);
++  });
++
++  it("the opening bubble shows the picture, not the markup", async () => {
++    await render(<RP opening text={`*She waits.*\n<img src="${IMG}">`} />);
++    const img = document.querySelector("img");
++    expect(img?.getAttribute("src")).toBe(IMG);
++    expect(document.body.textContent).not.toContain("<img");
++    expect(document.body.textContent).toContain("She waits.");
++  });
++
++  it("the editor previews the opening picture", async () => {
++    await render(<GreetingsEditor value={[{ id: "g1", label: "", text: `Look ![her](${IMG})` }]} onChange={() => {}} />);
++    expect(document.querySelector('[aria-label="Opening preview"] img')?.getAttribute("src")).toBe(IMG);
++  });
++
++  it("faithful translation keeps the Markdown picture in place", async () => {
++    const arabize = (src) => src.split(/(\{\{[^}]+\}\}|⟦[^⟧]+⟧)/g)
++      .map((p) => (/^(\{\{|⟦)/.test(p) ? p : p.replace(/[A-Za-z]{2,}/g, (w) => "عربي" + "ي".repeat(Math.max(0, w.length - 4))))).join("");
++    const ask = vi.fn(async (system, user) => {
++      const src = user.split("<source>\n")[1]?.split("\n</source>")[0] ?? "";
++      if (system.includes("transliterate proper names")) return src.split("\n").map((l) => `${l} = عربي`).join("\n");
++      expect(src).not.toContain("janitorai.com");
++      return arabize(src);
++    });
++    const out = await translateCard({
++      kind: "characters", ask, retryDelayMs: 0,
++      current: { name: "Jenny", greetings: [{ label: "Knock", text: `She waits ![her](${IMG}) by the door.` }] },
++    });
++    expect(out.card.greetings[0].text).toContain(`![her](${IMG})`);
++    expect(out.card.greetings[0].text).toContain("عربي");
 +  });
 +});
 diff --git a/tests/janitor.test.js b/tests/janitor.test.js
