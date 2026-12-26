@@ -119,7 +119,11 @@ one sequential request (glossary first, audit retries with pauses), and the
 percent was guessed from one reply's length against its token cap, so it
 sat at 5% for minutes. Chunks are now ~4000 characters of plain text,
 remote endpoints run three fields at once while local endpoints and Nova
-Bridge (the AIS bridge allows 2–3 requests a minute) stay sequential,
+Bridge stay sequential and are asked as little as possible — ~6000-character
+chunks and no separate glossary request for a short name list, because the
+AIS bridge allows only 2–3 requests a minute and queues the rest; the
+progress line names the field, the finished/total count and the local
+bridge wait, so a queue stall reads as a queue stall, not a frozen panel,
 retries happen only on a clear audit violation or an empty/refused reply
 and never after a timeout, each request has its own deadline (90s remote,
 180s local) with clean cancellation, and progress counts finished units
