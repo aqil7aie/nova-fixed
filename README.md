@@ -12,7 +12,7 @@ WebView, so a working endpoint fails with "Could not reach ...". Nova already
 ships a native `NovaHttp` plugin, but it was only used for allow-listed
 built-in providers marked `cors: false` (NVIDIA only).
 
-## The patch (`nova-corsfix5.patch`, supersedes `nova-corsfix4.patch`)
+## The patch (`nova-corsfix6.patch`, supersedes `nova-corsfix5.patch`)
 
 - On Android, every remote HTTPS provider request goes native first through
   `NovaHttp` (streaming, cancellable) or Capacitor native HTTP. No
@@ -132,3 +132,24 @@ retries happen only on a clear audit violation or an empty/refused reply
 and never after a timeout, each request has its own deadline (90s remote,
 180s local) with clean cancellation, and progress counts finished units
 (glossary, chunks, tags, addition) so it moves with every field done.
+
+## Card and lorebook together (corsfix6)
+
+Faithful translation gains an "Include the lorebook" switch, off by
+default. On, the card and its book translate in one run with one shared
+name glossary: every entry's title (batched into one request), content
+and keywords, plus the book name and description, under the same serious
+rules. Original keywords stay with Arabic equivalents appended, entry
+settings are never touched, a failed entry keeps its original whole and
+is named, and progress counts book units with the current entry named.
+Local/AIS stays sequential, remote endpoints overlap entries with fields.
+The per-entry translate mark in the lorebook editor stays.
+
+Lore translation faults found in audit and fixed: the book never reached
+the translation panel at all; a short title returned still in English
+passed the audit and reported done; regex and already-Arabic keys were
+sent for translation; numbers inside keys could be dropped; an
+already-Arabic entry was resent and could be rewritten; per-entry
+translation truncated long entries at 4000 tokens with no deadline and
+no local-bridge rules; and editing an entry while it translated was
+silently overwritten by the result.
