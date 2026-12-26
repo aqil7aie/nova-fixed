@@ -30,7 +30,7 @@ jobs:
           java-version: 17
       - name: Assemble release APK (unsigned, signed locally)
         working-directory: upstream/mobile/android
-        run: ./gradlew assembleRelease --console=plain
+        run: sh gradlew assembleRelease --console=plain
       - uses: actions/upload-artifact@v4
         with:
           name: nova-fix-unsigned
