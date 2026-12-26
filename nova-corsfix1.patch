@@ -24,6 +24,32 @@ index b3c2fac..57c6e14 100644
          minSdkVersion rootProject.ext.minSdkVersion
          targetSdkVersion rootProject.ext.targetSdkVersion
          // versionCode only ever goes up (an installed build refuses a lower one).
+diff --git a/mobile/android/app/src/main/java/com/nova/roleplay/NovaHttpPlugin.java b/mobile/android/app/src/main/java/com/nova/roleplay/NovaHttpPlugin.java
+index 69f8cea..54ef51c 100644
+--- a/mobile/android/app/src/main/java/com/nova/roleplay/NovaHttpPlugin.java
++++ b/mobile/android/app/src/main/java/com/nova/roleplay/NovaHttpPlugin.java
+@@ -35,9 +35,19 @@ public class NovaHttpPlugin extends Plugin {
+     /* cancelled before or while the connection opened */
+     private final Set<String> cancelled = ConcurrentHashMap.newKeySet();
+ 
++    /* Remote providers require HTTPS; plain HTTP is allowed only to this
++       device itself (loopback), for local provider servers such as AIS
++       Companion on 127.0.0.1. Nova Bridge traffic never comes through here. */
++    static boolean loopback(String host) {
++        return "localhost".equals(host) || "::1".equals(host) || "[::1]".equals(host)
++                || (host != null && host.matches("127\\.\\d+\\.\\d+\\.\\d+"));
++    }
++
+     static HttpURLConnection providerConnection(URL endpoint) throws java.io.IOException {
+-        if (!"https".equals(endpoint.getProtocol()) || endpoint.getUserInfo() != null) {
+-            throw new IllegalArgumentException("Native providers require HTTPS.");
++        boolean https = "https".equals(endpoint.getProtocol());
++        boolean loopbackHttp = "http".equals(endpoint.getProtocol()) && loopback(endpoint.getHost());
++        if ((!https && !loopbackHttp) || endpoint.getUserInfo() != null) {
++            throw new IllegalArgumentException("Native providers require HTTPS (HTTP only on loopback).");
+         }
+         HttpURLConnection conn = (HttpURLConnection) endpoint.openConnection();
+         conn.setInstanceFollowRedirects(false);
 diff --git a/mobile/android/app/src/main/res/values/strings.xml b/mobile/android/app/src/main/res/values/strings.xml
 index d4fd99f..a561082 100644
 --- a/mobile/android/app/src/main/res/values/strings.xml
@@ -195,10 +221,10 @@ index a39f524..11d0f4d 100644
  
  /* A request to the active provider. Nova Bridge moves when the router gives
 diff --git a/src/lib/providerTransport.js b/src/lib/providerTransport.js
-index 54a38b3..b14f511 100644
+index 54a38b3..9b51437 100644
 --- a/src/lib/providerTransport.js
 +++ b/src/lib/providerTransport.js
-@@ -17,7 +17,132 @@ export function checkProviderUrl(address) {
+@@ -17,7 +17,144 @@ export function checkProviderUrl(address) {
    }
  }
  
@@ -212,14 +238,26 @@ index 54a38b3..b14f511 100644
 +   therefore goes native first, where cross-origin rules do not apply:
 +   through Nova's own NovaHttp plugin, which streams the reply and can be
 +   stopped, or Capacitor's native HTTP, which hands the body back whole.
-+   Local addresses (localhost, LAN, .ts.net Nova Bridge) stay on fetch, as
-+   before. There is deliberately no fetch-then-native fallback: a POST that
++   LAN and .ts.net addresses and Nova Bridge (port 5005) stay on fetch,
++   as before; loopback HTTP providers on other ports go native too. There is deliberately no fetch-then-native fallback: a POST that
 +   reached the provider must never be sent twice. In a plain browser there
 +   is no native plugin and everything is an ordinary fetch. */
++/* Nova Bridge lives on port 5005 and its pairing/health flow stays on
++   fetch exactly as upstream; every other loopback HTTP provider (for
++   example a local AIS Companion server on 127.0.0.1:41892) goes native,
++   because the WebView can block it as mixed content / CORS. */
++const BRIDGE_PORT = "5005";
++
++export function loopbackHost(host) {
++  return host === "localhost" || host === "[::1]" || /^127\.\d+\.\d+\.\d+$/.test(host);
++}
++
 +export function needsNative(url) {
 +  let u;
 +  try { u = new URL(url); } catch { return false; }
-+  return u.protocol === "https:" && !localHost(u.hostname);
++  if (u.protocol === "https:") return !localHost(u.hostname);
++  if (u.protocol === "http:") return loopbackHost(u.hostname) && u.port !== BRIDGE_PORT;
++  return false;
 +}
 +
 +export function nativeAvailable() {
@@ -347,10 +385,10 @@ index 5db4d95..fa89742 100644
            headers: {
              "Content-Type": "application/json",
 diff --git a/tests/providerTransport.test.js b/tests/providerTransport.test.js
-index cfd4634..06d7bd2 100644
+index cfd4634..b88a5a6 100644
 --- a/tests/providerTransport.test.js
 +++ b/tests/providerTransport.test.js
-@@ -24,3 +24,86 @@ it("binds image generation to the approved Bridge", () => {
+@@ -24,3 +24,93 @@ it("binds image generation to the approved Bridge", () => {
    const provider = { id: "host", preset: "nova-bridge", key: "fixture", pairedBase: "http://localhost:5005/v1", base: "https://elsewhere.example" };
    expect(resolveImageBackend({ providers: [provider] }, { provider: "saved:host" })).toBeNull();
  });
@@ -370,12 +408,19 @@ index cfd4634..06d7bd2 100644
 +    expect(needsNativeFromApi("https://100milionseek.top/v1/models")).toBe(true);
 +  });
 +
-+  it("keeps local servers and Nova Bridge on fetch", () => {
++  it("keeps LAN servers and Nova Bridge on fetch", () => {
 +    expect(needsNative("http://localhost:5005/health")).toBe(false);
++    expect(needsNative("http://127.0.0.1:5005/v1/models")).toBe(false);
 +    expect(needsNative("https://localhost:5005/health")).toBe(false);
 +    expect(needsNative("http://192.168.1.5:5001/v1/models")).toBe(false);
 +    expect(needsNative("https://my-pc.tail1234.ts.net/health")).toBe(false);
-+    expect(needsNative("http://127.0.0.1:11434/v1/models")).toBe(false);
++  });
++
++  it("sends loopback HTTP providers native (AIS Companion in Neconyan)", () => {
++    expect(needsNative("http://127.0.0.1:41892/v1/models")).toBe(true);
++    expect(needsNative("http://127.0.0.1:41892/v1/chat/completions")).toBe(true);
++    expect(needsNative("http://localhost:41891/v1/models")).toBe(true);
++    expect(needsNative("http://127.0.0.1:11434/v1/models")).toBe(true);
 +  });
 +
 +  it("rejects plain HTTP remote and garbage", () => {
