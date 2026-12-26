@@ -96,3 +96,9 @@ title and content under the same rules, activation keys keeping their
 originals with Arabic equivalents appended, settings untouched — with a
 visible working/done/failed status on the entry. There is no whole-book
 translation.
+
+Opening pictures show now: an <img> tag or Markdown image in a greeting
+renders as a real sanitised https image in the first chat bubble and in
+the editor preview (previously plain bubbles printed the markup and the
+display-script sanitiser forbade img), sized to the bubble, and faithful
+translation keeps Markdown pictures in place.
