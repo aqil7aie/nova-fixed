@@ -1,0 +1,1021 @@
+diff --git a/capacitor.config.json b/capacitor.config.json
+index 2a8b443..698b49c 100644
+--- a/capacitor.config.json
++++ b/capacitor.config.json
+@@ -1,6 +1,6 @@
+ {
+-  "appId": "com.nova.roleplay",
+-  "appName": "Nova",
++  "appId": "com.nova.roleplay.fix",
++  "appName": "Nova Fix",
+   "webDir": "dist",
+   "android": {
+     "path": "mobile/android",
+diff --git a/mobile/android/app/build.gradle b/mobile/android/app/build.gradle
+index b3c2fac..903e7d8 100644
+--- a/mobile/android/app/build.gradle
++++ b/mobile/android/app/build.gradle
+@@ -4,12 +4,12 @@ android {
+     namespace = "com.nova.roleplay"
+     compileSdk = rootProject.ext.compileSdkVersion
+     defaultConfig {
+-        applicationId "com.nova.roleplay"
++        applicationId "com.nova.roleplay.fix"
+         minSdkVersion rootProject.ext.minSdkVersion
+         targetSdkVersion rootProject.ext.targetSdkVersion
+         // versionCode only ever goes up (an installed build refuses a lower one).
+         // versionName comes from package.json, the one place the version is set.
+-        versionCode 41
++        versionCode 42
+         versionName new groovy.json.JsonSlurper().parse(rootProject.file("../../package.json")).version
+         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+         aaptOptions {
+diff --git a/mobile/android/app/src/main/java/com/nova/roleplay/NovaHttpPlugin.java b/mobile/android/app/src/main/java/com/nova/roleplay/NovaHttpPlugin.java
+index 69f8cea..54ef51c 100644
+--- a/mobile/android/app/src/main/java/com/nova/roleplay/NovaHttpPlugin.java
++++ b/mobile/android/app/src/main/java/com/nova/roleplay/NovaHttpPlugin.java
+@@ -35,9 +35,19 @@ public class NovaHttpPlugin extends Plugin {
+     /* cancelled before or while the connection opened */
+     private final Set<String> cancelled = ConcurrentHashMap.newKeySet();
+ 
++    /* Remote providers require HTTPS; plain HTTP is allowed only to this
++       device itself (loopback), for local provider servers such as AIS
++       Companion on 127.0.0.1. Nova Bridge traffic never comes through here. */
++    static boolean loopback(String host) {
++        return "localhost".equals(host) || "::1".equals(host) || "[::1]".equals(host)
++                || (host != null && host.matches("127\\.\\d+\\.\\d+\\.\\d+"));
++    }
++
+     static HttpURLConnection providerConnection(URL endpoint) throws java.io.IOException {
+-        if (!"https".equals(endpoint.getProtocol()) || endpoint.getUserInfo() != null) {
+-            throw new IllegalArgumentException("Native providers require HTTPS.");
++        boolean https = "https".equals(endpoint.getProtocol());
++        boolean loopbackHttp = "http".equals(endpoint.getProtocol()) && loopback(endpoint.getHost());
++        if ((!https && !loopbackHttp) || endpoint.getUserInfo() != null) {
++            throw new IllegalArgumentException("Native providers require HTTPS (HTTP only on loopback).");
+         }
+         HttpURLConnection conn = (HttpURLConnection) endpoint.openConnection();
+         conn.setInstanceFollowRedirects(false);
+diff --git a/mobile/android/app/src/main/res/values/strings.xml b/mobile/android/app/src/main/res/values/strings.xml
+index d4fd99f..a561082 100644
+--- a/mobile/android/app/src/main/res/values/strings.xml
++++ b/mobile/android/app/src/main/res/values/strings.xml
+@@ -1,7 +1,7 @@
+ <?xml version='1.0' encoding='utf-8'?>
+ <resources>
+-    <string name="app_name">Nova</string>
+-    <string name="title_activity_main">Nova</string>
+-    <string name="package_name">com.nova.roleplay</string>
+-    <string name="custom_url_scheme">com.nova.roleplay</string>
++    <string name="app_name">Nova Fix</string>
++    <string name="title_activity_main">Nova Fix</string>
++    <string name="package_name">com.nova.roleplay.fix</string>
++    <string name="custom_url_scheme">com.nova.roleplay.fix</string>
+ </resources>
+diff --git a/package.json b/package.json
+index dbc59ec..d95c188 100644
+--- a/package.json
++++ b/package.json
+@@ -1,7 +1,7 @@
+ {
+   "name": "nova",
+   "private": true,
+-  "version": "2.0.0",
++  "version": "2.0.0-corsfix2",
+   "type": "module",
+   "scripts": {
+     "dev": "vite",
+diff --git a/src/components/AiFill.jsx b/src/components/AiFill.jsx
+index 674081b..e184517 100644
+--- a/src/components/AiFill.jsx
++++ b/src/components/AiFill.jsx
+@@ -8,7 +8,7 @@ import { activity, activityModelLabel, cancelActivity, dismissActivity, runActiv
+ import { completeJson, hasKey, writerModelOf, writerModelPatch } from "../lib/api.js";
+ import { undoToast } from "../lib/toast.js";
+ import { cardChecks } from "../lib/cardChecks.js";
+-import { AI_SCHEMAS, DEFAULT_STUDIO_PROMPT, STUDIO_PROMPTS, cardJobOf, fieldOf, resultFill, writeCard } from "../lib/cardStudio.js";
++import { AI_SCHEMAS, DEFAULT_STUDIO_PROMPT, STUDIO_PROMPTS, cardJobOf, fieldOf, resultFill, translateCard, writeCard } from "../lib/cardStudio.js";
+ 
+ /* The engine (schemas, prompts, coercion) lives in lib/cardStudio.js. */
+ export { AI_SCHEMAS, cardJobOf, cardSystem, cardUser } from "../lib/cardStudio.js";
+@@ -55,6 +55,10 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+   const questionJob = useActivity((jobs) => jobs.findLast((j) => cardJobOf(j, kind, itemId) && j.result?.questions));
+   const pending = questionJob?.result;
+   const [part, setPart] = useState(null);
++  /* faithful translation: an extra mode, off unless chosen; the creative
++     whole-card write above stays the default and is untouched */
++  const [translate, setTranslate] = useState(false);
++  const [additionField, setAdditionField] = useState(() => (fieldOf(schema, "scenario") ? "scenario" : "description"));
+   const [reasoning, setReasoning] = useState("");
+   const [showReasoning, setShowReasoning] = useState(false);
+   const [showModel, setShowModel] = useState(false);
+@@ -98,7 +102,10 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+     setPart(null);
+     setWarn(crowded(kind, values));
+     const missing = result.missing?.map((k) => fieldOf(schema, k)?.label).filter(Boolean);
+-    const what = missing?.length ? `Draft filled · missing ${missing.join(", ")}` : key ? `${fieldOf(schema, key)?.label || "Part"} rewritten` : "Card written";
++    const untranslated = result.untranslated?.map((k) => fieldOf(schema, k)?.label).filter(Boolean);
++    const what = untranslated?.length ? `Translated · kept untranslated: ${untranslated.join(", ")}`
++      : result.translated ? "Card translated"
++      : missing?.length ? `Draft filled · missing ${missing.join(", ")}` : key ? `${fieldOf(schema, key)?.label || "Part"} rewritten` : "Card written";
+     undoToast(what, () => { if (typeof restore === "function") restore(); setWarn(false); });
+   };
+   useEffect(() => {
+@@ -142,12 +149,13 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+     const snapshot = pending ? {
+       ...pending.snapshot, interview: false,
+       clarifications: pending.questions.map((question, i) => ({ question, answer: pending.answers[i]?.trim() || "" })),
+-    } : { brief, current, part: field?.key || null, prompt: custom ? promptText : STUDIO_PROMPTS[promptMode], interview };
++    } : translate && current ? { translate: true, current, instruction: brief, additionField }
++      : { brief, current, part: field?.key || null, prompt: custom ? promptText : STUDIO_PROMPTS[promptMode], interview };
+     try {
+       await runActivity({
+         kind: "Card Studio · " + schema.label, owner: { cardKind: kind, itemId: itemId || null },
+         dedupeKey: `card:${kind}:${itemId || "new"}`, model: activityModelLabel(settings, writer),
+-        phase: snapshot.interview ? "Reading the brief" : snapshot.part ? `Rewriting ${fieldOf(schema, snapshot.part).label.toLowerCase()}` : "Writing the card",
++        phase: snapshot.translate ? "Translating…" : snapshot.interview ? "Reading the brief" : snapshot.part ? `Rewriting ${fieldOf(schema, snapshot.part).label.toLowerCase()}` : "Writing the card",
+       }, async (h) => {
+         watched.current.add(h.id);
+         let phase = null;
+@@ -156,7 +164,10 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+           onReasoning: (t) => { if (phase) h.phase(phase); setReasoning((r) => r + t); },
+           onProgress: () => { if (phase) h.phase(phase); },
+         });
+-        const out = await writeCard({ kind, ...snapshot, ask, signal: h.signal, onPhase: (p) => { phase = p; h.phase(p); } });
++        const onPhase = (p) => { phase = p; h.phase(p); };
++        const out = snapshot.translate
++          ? { translated: true, ...(await translateCard({ kind, current: snapshot.current, instruction: snapshot.instruction, additionField: snapshot.additionField, ask, signal: h.signal, onPhase })) }
++          : await writeCard({ kind, ...snapshot, ask, signal: h.signal, onPhase });
+         h.signal.throwIfAborted();
+         /* an older finished result for this card is superseded */
+         for (const previous of activity.get()) {
+@@ -220,12 +231,13 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+                   {!running && <Button type="button" onClick={() => takeActivityResult(questionJob.id)}>Discard interview</Button>}
+                 </div>
+               ) : <>
+-                <Field label={current ? "What to change" : `Your ${label}, in your own words`}>
++                <Field label={translate && current ? "Optional addition" : current ? "What to change" : `Your ${label}, in your own words`}>
+                   <TextArea
+                     rows={current ? 3 : 5}
+                     value={brief}
+                     onChange={(e) => setBrief(e.target.value)}
+-                    placeholder={current ? (field ? `How should the ${field.label.toLowerCase()} change? (optional)` : "Darker, give her a brother, more openings… (optional)") : schema.placeholder}
++                    placeholder={translate && current ? "Leave empty for a faithful translation of every field. Or ask for one addition, applied only in the field chosen below — e.g. ضيف سيناريو جديد"
++                      : current ? (field ? `How should the ${field.label.toLowerCase()} change? (optional)` : "Darker, give her a brother, more openings… (optional)") : schema.placeholder}
+                   />
+                 </Field>
+ 
+@@ -242,7 +254,27 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+                   </div>
+                 )}
+ 
+-                {current && (
++                {current && translate && (
++                  <div className="space-y-1.5">
++                    <p className="nv-label">Addition goes to</p>
++                    <div role="radiogroup" aria-label="Field the addition goes to" className="flex flex-wrap gap-1.5">
++                      {schema.fields.filter((f) => !f.list && !f.entries).map((f) => {
++                        const on = additionField === f.key;
++                        return (
++                          <Button key={f.key} type="button" size="sm" selected={on} role="radio" aria-checked={on}
++                            data-on={on ? "1" : undefined} onClick={() => setAdditionField(f.key)}>
++                            {f.label}
++                          </Button>
++                        );
++                      })}
++                    </div>
++                    <p className="text-[13px] text-[var(--nv-muted)] leading-relaxed">
++                      Every field is translated as it is — nothing skipped, shortened or added. Empty fields stay empty.
++                    </p>
++                  </div>
++                )}
++
++                {current && !translate && (
+                   <div className="space-y-1.5">
+                     <p className="nv-label">Part</p>
+                     <div role="radiogroup" aria-label="Part to write" className="flex flex-wrap gap-1.5">
+@@ -269,6 +301,11 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+ 
+                 <Block>
+                   <Row label="Written by" value={activityModelLabel(settings, writer)} onClick={() => setShowModel(true)} />
++                  {current && (
++                    <ToggleRow title="Faithful translation" sub="Translates every field into Arabic as it is, one field at a time. Nothing skipped or added."
++                      on={translate} onClick={() => setTranslate(!translate)} />
++                  )}
++                  {!translate && <>
+                   <ToggleRow title="Interview questions" sub="It asks a few questions before it writes."
+                     on={interview} onClick={() => { setInterview(!interview); store({ interview: !interview }); }} />
+                   <div className="nv-set-pad">
+@@ -294,6 +331,7 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+                     {fileError && <p role="alert" className="nv-form-error">{fileError}</p>}
+                   </>}
+                   </div>
++                  </>}
+                 </Block>
+               </>}
+ 
+@@ -323,13 +361,13 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+                 </div>
+               ) : (
+                 <AccBtn
+-                  disabled={noKey || (!pending && ((!current && !brief.trim()) || (custom && !promptText.trim())))}
++                  disabled={noKey || (!pending && !translate && ((!current && !brief.trim()) || (custom && !promptText.trim())))}
+                   onClick={write}
+                   size="lg"
+                   icon={Wand2}
+                   className="w-full"
+                 >
+-                  {pending ? "Finish card" : current ? (field ? `Rewrite ${field.label.toLowerCase()}` : "Rewrite") : `Write the ${label}`}
++                  {pending ? "Finish card" : translate && current ? "Translate faithfully" : current ? (field ? `Rewrite ${field.label.toLowerCase()}` : "Rewrite") : `Write the ${label}`}
+                 </AccBtn>
+               )}
+ 
+diff --git a/src/lib/api.js b/src/lib/api.js
+index a39f524..11d0f4d 100644
+--- a/src/lib/api.js
++++ b/src/lib/api.js
+@@ -1,4 +1,6 @@
+-import { providerFetch, checkProviderUrl, localHost, ProviderAddressError } from "./providerTransport.js";
++import { providerFetch, checkProviderUrl, localHost, needsNative, nativeAvailable, nativeFetch, ProviderAddressError } from "./providerTransport.js";
++
++export { needsNative };
+ import { NON_CHAT } from "./models.js";
+ import { ModelJsonError, parseModelJson, repairJsonRequest } from "./json.js";
+ import { PROVIDERS, activeProvider, bridgeTrusted, isLocalProvider, presetOf } from "./providers.js";
+@@ -273,93 +275,12 @@ export function endpointFor(settings) {
+ 
+ /* ---------- services that refuse web pages ----------
+ 
+-   A service marked `cors: false` sends no CORS headers, so the WebView blocks
+-   every request to it and it fails exactly like a dropped connection. In the
+-   Android app those requests go native, where the browser's cross-origin
+-   rules do not apply: through Nova's own NovaHttp plugin, which streams the
+-   reply and can be stopped, or, in a build without it, through Capacitor's
+-   native HTTP, which hands the body back whole. The SSE parsing reads either
+-   the same way. Everything else, and every request in a plain browser, is an
+-   ordinary fetch. */
+-const NO_CORS_HOSTS = new Set(
+-  PROVIDERS.filter((p) => p.cors === false).map((p) => new URL(p.base).hostname),
+-);
+-
+-export function needsNative(url) {
+-  let host = "";
+-  try { host = new URL(url).hostname; } catch { return false; }
+-  return NO_CORS_HOSTS.has(host);
+-}
+-
+-function nativePlugins() {
+-  const cap = globalThis.window?.Capacitor;
+-  return cap?.isNativePlatform?.() ? cap.Plugins || null : null;
+-}
+-
++   Remote HTTPS provider requests go native on Android (see
++   providerTransport.js): a service with no CORS headers on its actual
++   response is blocked by the WebView, and custom endpoints cannot be
++   allow-listed in advance. Local servers and Nova Bridge stay on fetch. */
+ const abortError = () => new DOMException("Aborted", "AbortError");
+ const NULL_BODY = new Set([101, 204, 205, 304]);
+-let streamIds = 0;
+-
+-/* A real streamed Response from NovaHttpPlugin. The plugin resolves once the
+-   status and headers are in, then sends the body as "chunk" events (whole
+-   lines, newlines kept) and finishes with "end" or "error". Listeners go in
+-   before the request starts so no early chunk is missed; Stop disconnects
+-   the native connection. */
+-async function nativeStream(plugin, url, init) {
+-  const { signal } = init;
+-  if (signal?.aborted) throw abortError();
+-  const id = `${Date.now().toString(36)}-${++streamIds}`;
+-  const encoder = new TextEncoder();
+-  const cancel = () => Promise.resolve(plugin.cancel({ id })).catch(() => {});
+-  let controller;
+-  let finished = false;
+-  let rejectHead;
+-  const headAborted = new Promise((_, reject) => { rejectHead = reject; });
+-  headAborted.catch(() => {});
+-
+-  const finish = (last) => {
+-    if (finished) return;
+-    finished = true;
+-    signal?.removeEventListener("abort", onAbort);
+-    for (const l of listeners) Promise.resolve(l).then((h) => h?.remove?.()).catch(() => {});
+-    try { last?.(); } catch {}
+-  };
+-  const onAbort = () => {
+-    cancel();
+-    rejectHead(abortError());
+-    finish(() => controller.error(abortError()));
+-  };
+-
+-  const body = new ReadableStream({
+-    start(c) { controller = c; },
+-    cancel() { if (!finished) { cancel(); finish(); } },
+-  });
+-  const listeners = [
+-    plugin.addListener("chunk", (e) => { if (e?.id === id && !finished) controller.enqueue(encoder.encode(e.text ?? "")); }),
+-    plugin.addListener("end", (e) => { if (e?.id === id) finish(() => controller.close()); }),
+-    plugin.addListener("error", (e) => {
+-      if (e?.id === id) finish(() => controller.error(new TypeError(e.message || "Network request failed")));
+-    }),
+-  ];
+-  await Promise.all(listeners);
+-  signal?.addEventListener("abort", onAbort, { once: true });
+-  if (signal?.aborted) { onAbort(); throw abortError(); }
+-
+-  let head;
+-  try {
+-    head = await Promise.race([
+-      plugin.stream({ id, url, method: init.method || "GET", headers: Object.fromEntries(new Headers(init.headers || {})), body: init.body ?? null }),
+-      headAborted,
+-    ]);
+-  } catch (e) {
+-    finish();
+-    if (e?.name === "AbortError" || signal?.aborted) throw abortError();
+-    /* shaped like fetch's own failure, so callers word it the same way */
+-    throw new TypeError(e?.message || "Network request failed");
+-  }
+-  const status = Number(head?.status) || 0;
+-  return new Response(NULL_BODY.has(status) ? null : body, { status, headers: head?.headers || {} });
+-}
+ 
+ /* fetch cannot tell how much of a request body has gone; an upload that
+    wants to show it (Sync's Send) goes by XMLHttpRequest instead, shaped like
+@@ -392,38 +313,12 @@ function xhrFetch(url, { method = "GET", headers = {}, body = null, signal, onUp
+ 
+ export async function send(url, init = {}) {
+   checkProviderUrl(url);
+-  const plugins = needsNative(url) && nativePlugins();
+-  if (!plugins && init.onUploadProgress && typeof XMLHttpRequest === "function") return xhrFetch(url, init);
+-  if (!plugins) return fetch(url, { ...init, redirect: "error" });
+-  if (plugins.NovaHttp && (init.body == null || typeof init.body === "string")) {
+-    return nativeStream(plugins.NovaHttp, url, init);
+-  }
+-  const http = plugins.CapacitorHttp;
+-  if (!http) return fetch(url, { ...init, redirect: "error" });
+-
+-  const { signal } = init;
+-  if (signal?.aborted) throw abortError();
+-  /* Capacitor's JSON body handling for string data differs between versions,
+-     so a JSON string still goes over as the object; anything else as is. */
+-  let data = init.body ?? undefined;
+-  if (typeof data === "string" && /json/i.test(new Headers(init.headers || {}).get("content-type") || "")) {
+-    try { data = JSON.parse(data); } catch {}
++  if (needsNative(url) && nativeAvailable()) {
++    const res = await nativeFetch(url, init);
++    if (res) return res;
+   }
+-  const request = http.request({
+-    url,
+-    method: init.method || "GET",
+-    headers: init.headers || {},
+-    data,
+-    responseType: "text",
+-    disableRedirects: true,
+-  });
+-  /* native HTTP cannot be cancelled; a stopped reply just stops waiting */
+-  const aborted = new Promise((_, reject) => {
+-    signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+-  });
+-  const r = await Promise.race([request, aborted]);
+-  const body = typeof r.data === "string" ? r.data : JSON.stringify(r.data ?? "");
+-  return new Response(body, { status: r.status, headers: r.headers || {} });
++  if (init.onUploadProgress && typeof XMLHttpRequest === "function") return xhrFetch(url, init);
++  return fetch(url, { ...init, redirect: "error" });
+ }
+ 
+ /* A request to the active provider. Nova Bridge moves when the router gives
+diff --git a/src/lib/cardStudio.js b/src/lib/cardStudio.js
+index 5ba112e..bbef186 100644
+--- a/src/lib/cardStudio.js
++++ b/src/lib/cardStudio.js
+@@ -302,6 +302,178 @@ export async function writeCard({ kind, brief = "", current = null, part = null,
+   return { card, missing };
+ }
+ 
++/* ---------- faithful translation (Nova Fix) ----------
++
++   An extra mode beside the creative whole-card write, never a replacement:
++   every non-empty field is translated on its own request (long fields in
++   chunks), empty fields stay empty, and nothing is templated, compressed or
++   invented. A non-empty original is never replaced by an empty result: the
++   request is retried once, and if it still comes back empty the original is
++   kept and the field is reported in `untranslated`. Duplicated fields
++   (Janitor cards repeat description in creator notes, personality in the
++   system prompt) are each translated as stored; nothing is merged away.
++   An optional user addition is generated separately and appended to the one
++   named field only, so the faithful text is never rewritten to fit it. */
++
++export const TRANSLATE_SYSTEM = [
++  "You translate one field of a roleplay character card into Arabic, faithfully and completely.",
++  "Translate everything in the source text. Skip nothing, shorten nothing, summarise nothing, and add nothing of your own.",
++  "Keep the original's structure: paragraphs, line breaks, lists, headings and emphasis stay where they are. Do not reorganise the text into template sections.",
++  "Write clear Arabic with no ambiguity and no vague or poetic phrasing. Where the original is classic, casual, everyday-life language, keep that natural everyday tone in Arabic. Keep the original's tone and register throughout.",
++  "Names, numbers and macros such as {{user}} and {{char}} stay exactly as they are. HTML tags, if present, keep their structure and attributes; translate only the text inside them.",
++  "Placeholders such as ⟦IMG0⟧ stand for images: keep each one exactly as written, in its original position.",
++  'Return one JSON object only, in this shape: {"translated": "the full translated text"}',
++].join("\n");
++
++const ADDITION_SYSTEM = [
++  "You write one addition for one field of a roleplay character card, in Arabic.",
++  "Write only the new text the user asked to add. Do not repeat, rewrite or summarise the field's existing text.",
++  "Write clear Arabic with no ambiguity and no vague or poetic phrasing: classic, casual, natural everyday-life language, matching the tone of the existing field.",
++  "Names, numbers and macros such as {{user}} and {{char}} stay exactly as they are.",
++  'Return one JSON object only, in this shape: {"addition": "the new text to append"}',
++].join("\n");
++
++const CHUNK_LIMIT = 5000;
++
++/* split into chunks at paragraph/line boundaries, keeping the separator */
++export function chunkText(text, limit = CHUNK_LIMIT) {
++  if (text.length <= limit) return [{ text, sep: "" }];
++  const parts = [];
++  let rest = text;
++  while (rest.length > limit) {
++    let cut = rest.lastIndexOf("\n\n", limit);
++    if (cut < limit / 2) cut = rest.lastIndexOf("\n", limit);
++    if (cut < limit / 2) cut = rest.lastIndexOf(" ", limit);
++    if (cut <= 0) cut = limit;
++    const sep = rest.slice(cut).match(/^\s+/)?.[0] || "";
++    parts.push({ text: rest.slice(0, cut), sep });
++    rest = rest.slice(cut + sep.length);
++  }
++  if (rest) parts.push({ text: rest, sep: "" });
++  return parts;
++}
++
++/* every translatable string in the card, with where it lives:
++   { field, label, get, set } over a deep copy, so empty strings are
++   simply never listed and stay empty */
++function translateUnits(schema, card) {
++  const units = [];
++  const add = (field, label, get, set) => {
++    const v = get();
++    if (typeof v === "string" && v.trim()) units.push({ field: field.key, label, text: v, set });
++  };
++  for (const field of schema.fields) {
++    const value = card[field.key];
++    if (typeof value === "string") {
++      add(field, field.label, () => card[field.key], (t) => { card[field.key] = t; });
++    } else if (Array.isArray(value)) {
++      value.forEach((item, i) => {
++        if (typeof item === "string") {
++          add(field, field.label, () => card[field.key][i], (t) => { card[field.key][i] = t; });
++        } else if (item && typeof item === "object") {
++          for (const key of Object.keys(item)) {
++            add(field, field.label, () => card[field.key][i][key], (t) => { card[field.key][i][key] = t; });
++          }
++        }
++      });
++    }
++  }
++  return units;
++}
++
++/* Janitor description images (<img> tags) are never sent to the model:
++   each tag is swapped for a placeholder before the request and restored
++   verbatim, link and position intact, afterwards. A placeholder the model
++   dropped is re-appended so the image is never lost. */
++export function protectImages(text) {
++  const images = [];
++  const masked = text.replace(/<img\b[^>]*>/gi, (tag) => {
++    images.push(tag);
++    return `⟦IMG${images.length - 1}⟧`;
++  });
++  return { masked, images };
++}
++
++export function restoreImages(text, images) {
++  let out = text;
++  images.forEach(([i, tag]) => {
++    const token = `⟦IMG${i}⟧`;
++    if (out.includes(token)) out = out.split(token).join(tag);
++    else out = `${out.replace(/\s+$/, "")}\n${tag}`;
++  });
++  return out;
++}
++
++const translatedOf = (out) => {
++  const t = typeof out === "string" ? out : out?.translated ?? out?.addition;
++  return typeof t === "string" && t.trim() ? t : null;
++};
++
++/* `ask(system, user)` is the same transport writeCard uses (completeJson).
++   Returns { card, untranslated: [fieldKeys] } with every field present. */
++export async function translateCard({ kind, current, instruction = "", additionField = null, ask, onPhase, signal }) {
++  const schema = AI_SCHEMAS[kind];
++  if (!schema) throw new Error("Unknown card kind.");
++  const card = fullCard(kind, JSON.parse(JSON.stringify(current || {})));
++  const units = translateUnits(schema, card);
++  const untranslated = [];
++  const mark = (key) => { if (!untranslated.includes(key)) untranslated.push(key); };
++  let successes = 0;
++
++  const askOnce = async (system, user) => {
++    try {
++      return translatedOf(await ask(system, user));
++    } catch (e) {
++      if (e?.name === "AbortError") throw e;
++      if (!successes) throw e; /* a dead endpoint fails fast, not field by field */
++      return null;
++    }
++  };
++
++  for (const unit of units) {
++    signal?.throwIfAborted?.();
++    onPhase?.(`Translating ${unit.label.toLowerCase()}…`);
++    const { masked, images } = protectImages(unit.text);
++    const chunks = chunkText(masked);
++    const done = [];
++    let failed = false;
++    for (const chunk of chunks) {
++      const user = `Field: ${unit.label} (${unit.field})\nTranslate this text completely, skipping nothing:\n<source>\n${chunk.text}\n</source>`;
++      let text = await askOnce(TRANSLATE_SYSTEM, user);
++      if (!text) text = await askOnce(TRANSLATE_SYSTEM, user); /* one retry */
++      if (!text) { failed = true; done.push(chunk.text); }
++      else { successes += 1; done.push(text.trim()); }
++      const chunkImages = images.map((tag, i) => [i, tag]).filter(([i]) => chunk.text.includes(`⟦IMG${i}⟧`));
++      done[done.length - 1] = restoreImages(done[done.length - 1], chunkImages);
++      done[done.length - 1] += chunk.sep;
++    }
++    if (failed) mark(unit.field); /* original kept for the failed chunk */
++    unit.set(done.join(""));
++  }
++
++  const note = instruction.trim();
++  if (note && additionField && fieldOf(schema, additionField) && typeof card[additionField] === "string") {
++    signal?.throwIfAborted?.();
++    const field = fieldOf(schema, additionField);
++    onPhase?.(`Adding to ${field.label.toLowerCase()}…`);
++    const existing = typeof card[additionField] === "string" ? card[additionField] : "";
++    const user = [
++      `Field: ${field.label} (${field.key})`,
++      existing.trim() ? `The field's current text (already translated; do not repeat it):\n<current>\n${protectImages(existing).masked}\n</current>` : "The field is currently empty.",
++      `The user's addition, to apply inside this field only:\n<addition_request>\n${clean(note)}\n</addition_request>`,
++    ].join("\n\n");
++    let addition = await askOnce(ADDITION_SYSTEM, user);
++    if (!addition) addition = await askOnce(ADDITION_SYSTEM, user);
++    if (!addition) mark(additionField);
++    else {
++      successes += 1;
++      card[additionField] = existing.trim() ? `${existing.replace(/\s+$/, "")}\n\n${addition.trim()}` : addition.trim();
++    }
++  }
++
++  return { card, untranslated };
++}
++
+ /* ---------- jobs ---------- */
+ 
+ /* A studio job belongs to one kind and one item: owner.itemId is the card
+diff --git a/src/lib/providerTransport.js b/src/lib/providerTransport.js
+index 54a38b3..9b51437 100644
+--- a/src/lib/providerTransport.js
++++ b/src/lib/providerTransport.js
+@@ -17,7 +17,144 @@ export function checkProviderUrl(address) {
+   }
+ }
+ 
+-export async function providerFetch(url, options) {
++/* ---------- native transport for remote providers (corsfix) ----------
++
++   A remote service that sends no Access-Control-Allow-Origin on its actual
++   response is blocked by the Android WebView even when its CORS preflight
++   succeeds, so a working custom endpoint fails exactly like a dropped
++   connection. On a native platform every remote HTTPS provider request
++   therefore goes native first, where cross-origin rules do not apply:
++   through Nova's own NovaHttp plugin, which streams the reply and can be
++   stopped, or Capacitor's native HTTP, which hands the body back whole.
++   LAN and .ts.net addresses and Nova Bridge (port 5005) stay on fetch,
++   as before; loopback HTTP providers on other ports go native too. There is deliberately no fetch-then-native fallback: a POST that
++   reached the provider must never be sent twice. In a plain browser there
++   is no native plugin and everything is an ordinary fetch. */
++/* Nova Bridge lives on port 5005 and its pairing/health flow stays on
++   fetch exactly as upstream; every other loopback HTTP provider (for
++   example a local AIS Companion server on 127.0.0.1:41892) goes native,
++   because the WebView can block it as mixed content / CORS. */
++const BRIDGE_PORT = "5005";
++
++export function loopbackHost(host) {
++  return host === "localhost" || host === "[::1]" || /^127\.\d+\.\d+\.\d+$/.test(host);
++}
++
++export function needsNative(url) {
++  let u;
++  try { u = new URL(url); } catch { return false; }
++  if (u.protocol === "https:") return !localHost(u.hostname);
++  if (u.protocol === "http:") return loopbackHost(u.hostname) && u.port !== BRIDGE_PORT;
++  return false;
++}
++
++export function nativeAvailable() {
++  return !!nativePlugins();
++}
++
++function nativePlugins() {
++  const cap = globalThis.window?.Capacitor;
++  return cap?.isNativePlatform?.() ? cap.Plugins || null : null;
++}
++
++const abortError = () => new DOMException("Aborted", "AbortError");
++const NULL_BODY = new Set([101, 204, 205, 304]);
++let streamIds = 0;
++
++/* A real streamed Response from NovaHttpPlugin. The plugin resolves once the
++   status and headers are in, then sends the body as "chunk" events (whole
++   lines, newlines kept) and finishes with "end" or "error". */
++async function nativeStream(plugin, url, init) {
++  const { signal } = init;
++  if (signal?.aborted) throw abortError();
++  const id = `${Date.now().toString(36)}-${++streamIds}`;
++  const encoder = new TextEncoder();
++  const cancel = () => Promise.resolve(plugin.cancel({ id })).catch(() => {});
++  let controller;
++  let finished = false;
++  let rejectHead;
++  const headAborted = new Promise((_, reject) => { rejectHead = reject; });
++  headAborted.catch(() => {});
++  const body = new ReadableStream({
++    start(c) { controller = c; },
++    cancel() { if (!finished) { cancel(); finish(); } },
++  });
++  function finish(last) {
++    if (finished) return;
++    finished = true;
++    signal?.removeEventListener("abort", onAbort);
++    for (const l of listeners) Promise.resolve(l).then((h) => h?.remove?.()).catch(() => {});
++    try { last?.(); } catch {}
++  }
++  const onAbort = () => {
++    cancel();
++    rejectHead(abortError());
++    finish(() => controller.error(abortError()));
++  };
++  const listeners = [
++    plugin.addListener("chunk", (e) => { if (e?.id === id && !finished) controller.enqueue(encoder.encode(e.text ?? "")); }),
++    plugin.addListener("end", (e) => { if (e?.id === id) finish(() => controller.close()); }),
++    plugin.addListener("error", (e) => {
++      if (e?.id === id) finish(() => controller.error(new TypeError(e.message || "Network request failed")));
++    }),
++  ];
++  await Promise.all(listeners);
++  signal?.addEventListener("abort", onAbort, { once: true });
++  if (signal?.aborted) { onAbort(); throw abortError(); }
++  let head;
++  try {
++    head = await Promise.race([
++      plugin.stream({ id, url, method: init.method || "GET", headers: Object.fromEntries(new Headers(init.headers || {})), body: init.body ?? null }),
++      headAborted,
++    ]);
++  } catch (e) {
++    finish();
++    if (e?.name === "AbortError" || signal?.aborted) throw abortError();
++    throw new TypeError(e?.message || "Network request failed");
++  }
++  const status = Number(head?.status) || 0;
++  return new Response(NULL_BODY.has(status) ? null : body, { status, headers: head?.headers || {} });
++}
++
++/* One native request, or null when this build has no native plugin (plain
++   browser, or a non-string body the plugin cannot carry). */
++export async function nativeFetch(url, init = {}) {
++  const plugins = nativePlugins();
++  if (!plugins) return null;
++  if (plugins.NovaHttp && (init.body == null || typeof init.body === "string")) {
++    return nativeStream(plugins.NovaHttp, url, init);
++  }
++  const http = plugins.CapacitorHttp;
++  if (!http) return null;
++  const { signal } = init;
++  if (signal?.aborted) throw abortError();
++  let data = init.body ?? undefined;
++  if (typeof data === "string" && /json/i.test(new Headers(init.headers || {}).get("content-type") || "")) {
++    try { data = JSON.parse(data); } catch {}
++  }
++  const request = http.request({
++    url,
++    method: init.method || "GET",
++    headers: init.headers || {},
++    data,
++    responseType: "text",
++    disableRedirects: true,
++  });
++  const aborted = new Promise((_, reject) => {
++    signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
++  });
++  const r = await Promise.race([request, aborted]);
++  const body = typeof r.data === "string" ? r.data : JSON.stringify(r.data ?? "");
++  return new Response(body, { status: r.status, headers: r.headers || {} });
++}
++
++export async function providerFetch(url, options = {}) {
+   checkProviderUrl(url);
+-  return fetch(url, { ...options, redirect: "error" });
++  const { native, ...init } = options;
++  /* native: false is for binary replies (TTS audio): NovaHttp pumps text. */
++  if (native !== false && needsNative(url) && nativeAvailable()) {
++    const res = await nativeFetch(url, init);
++    if (res) return res;
++  }
++  return fetch(url, { ...init, redirect: "error" });
+ }
+diff --git a/src/lib/tts.js b/src/lib/tts.js
+index 5db4d95..fa89742 100644
+--- a/src/lib/tts.js
++++ b/src/lib/tts.js
+@@ -247,6 +247,8 @@ export function speak(text, {
+     (async () => {
+       try {
+         const res = await providerFetch(endpoint, {
++          /* binary audio: the native transport pumps text, so stay on fetch */
++          native: false,
+           method: "POST",
+           headers: {
+             "Content-Type": "application/json",
+diff --git a/tests/cardStudio.test.js b/tests/cardStudio.test.js
+index df55ab6..3ffc55a 100644
+--- a/tests/cardStudio.test.js
++++ b/tests/cardStudio.test.js
+@@ -195,3 +195,155 @@ describe("cardChecks", () => {
+     expect(ids({ personality: "{{user}} {{user}} {{user}} at Heron Street", exampleDialogs: "<START>\n{{char}}: No." })).toEqual(["user"]);
+   });
+ });
++
++import { TRANSLATE_SYSTEM, chunkText, translateCard } from "../src/lib/cardStudio.js";
++
++describe("translateCard (faithful translation)", () => {
++  const card = {
++    name: "Jenny Slop", tagline: "The neighbour", description: "Desc {{user}} 49",
++    personality: "Persona rules", scenario: "", greetings: [{ label: "Knock", text: "Hi {{char}}" }, { label: "", text: "" }],
++    exampleDialogs: "<START>\n{{char}}: Yes.", creatorNotes: "Desc {{user}} 49",
++    systemPrompt: "Persona rules", postHistoryInstructions: "Stay in scene", tags: ["Female", ""],
++  };
++
++  it("asks once per non-empty field or item, duplicates included, empty never asked and stays empty", async () => {
++    const seen = [];
++    const ask = vi.fn(async (system, user) => {
++      seen.push(user);
++      const src = user.split("<source>\n")[1].split("\n</source>")[0];
++      return { translated: `AR:${src}` };
++    });
++    const out = await translateCard({ kind: "characters", current: card, ask });
++    /* name, tagline, description, personality, greeting label+text,
++       exampleDialogs, creatorNotes, systemPrompt, postHistory, one tag */
++    expect(ask).toHaveBeenCalledTimes(11);
++    expect(seen.some((u) => u.includes("systemPrompt"))).toBe(true);
++    expect(seen.some((u) => u.includes("postHistoryInstructions"))).toBe(true);
++    /* duplicated Janitor fields are each asked, never merged */
++    expect(seen.filter((u) => u.includes("Desc {{user}} 49"))).toHaveLength(2);
++    expect(seen.filter((u) => u.includes("Persona rules"))).toHaveLength(2);
++    expect(out.untranslated).toEqual([]);
++    expect(out.card.scenario).toBe("");
++    expect(out.card.greetings[1]).toEqual({ label: "", text: "" });
++    expect(out.card.tags).toEqual(["AR:Female", ""]);
++    expect(out.card.systemPrompt).toBe("AR:Persona rules");
++    expect(out.card.creatorNotes).toBe("AR:Desc {{user}} 49");
++  });
++
++  it("never erases a non-empty original: empty result retries once, then keeps the original and reports the field", async () => {
++    let personaCalls = 0;
++    const ask = vi.fn(async (system, user) => {
++      if (user.includes("(personality)")) { personaCalls += 1; return { translated: "   " }; }
++      const src = user.split("<source>\n")[1].split("\n</source>")[0];
++      return { translated: `AR:${src}` };
++    });
++    const out = await translateCard({ kind: "characters", current: card, ask });
++    expect(personaCalls).toBe(2);
++    expect(out.card.personality).toBe("Persona rules");
++    expect(out.untranslated).toEqual(["personality"]);
++    expect(out.card.description).toBe("AR:Desc {{user}} 49");
++  });
++
++  it("keeps the original and reports when a field request fails after others succeeded", async () => {
++    const ask = vi.fn(async (system, user) => {
++      if (user.includes("(systemPrompt)")) throw new Error("rate limited");
++      const src = user.split("<source>\n")[1].split("\n</source>")[0];
++      return { translated: `AR:${src}` };
++    });
++    const out = await translateCard({ kind: "characters", current: card, ask });
++    expect(out.card.systemPrompt).toBe("Persona rules");
++    expect(out.untranslated).toEqual(["systemPrompt"]);
++  });
++
++  it("confines the user's addition to the named field and appends without rewriting the translation", async () => {
++    const systems = [];
++    const ask = vi.fn(async (system, user) => {
++      systems.push([system, user]);
++      if (system.includes("one addition")) return { addition: "سيناريو جديد" };
++      const src = user.split("<source>\n")[1].split("\n</source>")[0];
++      return { translated: `AR:${src}` };
++    });
++    const out = await translateCard({
++      kind: "characters", current: { ...card, scenario: "Old scenario" },
++      instruction: "ضيف سيناريو جديد", additionField: "scenario", ask,
++    });
++    const additionCalls = systems.filter(([s]) => s.includes("one addition"));
++    expect(additionCalls).toHaveLength(1);
++    expect(additionCalls[0][1]).toContain("ضيف سيناريو جديد");
++    expect(additionCalls[0][1]).toContain("inside this field only");
++    /* no translation request carries the addition instruction */
++    for (const [s, u] of systems) if (!s.includes("one addition")) expect(u).not.toContain("ضيف سيناريو جديد");
++    expect(out.card.scenario).toBe("AR:Old scenario\n\nسيناريو جديد");
++    expect(out.card.description).toBe("AR:Desc {{user}} 49");
++  });
++
++  it("fills an empty named field with the addition alone", async () => {
++    const ask = vi.fn(async (system, user) => {
++      if (system.includes("one addition")) return { addition: "سيناريو جديد" };
++      const src = user.split("<source>\n")[1].split("\n</source>")[0];
++      return { translated: `AR:${src}` };
++    });
++    const out = await translateCard({
++      kind: "characters", current: card, instruction: "ضيف سيناريو جديد", additionField: "scenario", ask,
++    });
++    expect(out.card.scenario).toBe("سيناريو جديد");
++  });
++
++  it("chunks long fields and reassembles them in order", async () => {
++    const long = Array.from({ length: 40 }, (_, i) => `Paragraph ${i} ${"x".repeat(200)}`).join("\n\n");
++    expect(chunkText(long).length).toBeGreaterThan(1);
++    let n = 0;
++    const ask = vi.fn(async () => ({ translated: `chunk${n++}` }));
++    const out = await translateCard({ kind: "personas", current: { name: "", description: long }, ask });
++    expect(ask.mock.calls.length).toBe(chunkText(long).length);
++    expect(out.card.description.startsWith("chunk0")).toBe(true);
++    expect(out.card.name).toBe("");
++  });
++
++  it("fixes the translation style in the system prompt", () => {
++    expect(TRANSLATE_SYSTEM).toContain("Skip nothing, shorten nothing, summarise nothing, and add nothing");
++    expect(TRANSLATE_SYSTEM).toContain("no ambiguity");
++    expect(TRANSLATE_SYSTEM).toContain("everyday-life");
++    expect(TRANSLATE_SYSTEM).toContain("{{user}}");
++    expect(TRANSLATE_SYSTEM).toContain("HTML tags");
++  });
++});
++
++describe("faithful translation image protection", () => {
++  it("never sends img tags to the model and restores links in position, even across chunks", async () => {
++    const img1 = '<img src="https://example.com/jenny-1.png" alt="Jenny">';
++    const img2 = "<img src='https://cdn.example.org/jenny-2.jpg'>";
++    const filler = Array.from({ length: 30 }, (_, i) => `Paragraph ${i} ${"y".repeat(220)}`).join("\n\n");
++    const description = `Before ${img1}\n\n${filler}\n\nAfter ${img2} end`;
++    const sent = [];
++    const ask = vi.fn(async (system, user) => {
++      sent.push(user);
++      const src = user.split("<source>\n")[1].split("\n</source>")[0];
++      return { translated: `AR:${src}` };
++    });
++    const out = await translateCard({
++      kind: "characters",
++      current: { name: "Jenny", description, creatorNotes: `Notes ${img1}` },
++      ask,
++    });
++    for (const u of sent) {
++      expect(u).not.toContain("<img");
++      expect(u).not.toContain("example.com/jenny-1.png");
++      expect(u).not.toContain("cdn.example.org/jenny-2.jpg");
++    }
++    expect(out.card.description).toContain(`Before ${img1}`);
++    expect(out.card.description).toContain(`After ${img2} end`);
++    expect(out.card.description.indexOf(img1)).toBeLessThan(out.card.description.indexOf(img2));
++    expect(out.card.creatorNotes).toBe(`AR:Notes ${img1}`);
++    expect(out.untranslated).toEqual([]);
++  });
++
++  it("re-appends an image whose placeholder the model dropped, so it is never lost", async () => {
++    const img = '<img src="https://example.com/kept.png">';
++    const ask = vi.fn(async () => ({ translated: "ترجمة بلا علامة" }));
++    const out = await translateCard({
++      kind: "personas", current: { name: "", description: `Text ${img} more` }, ask,
++    });
++    expect(out.card.description).toContain(img);
++  });
++});
+diff --git a/tests/providerTransport.test.js b/tests/providerTransport.test.js
+index cfd4634..b88a5a6 100644
+--- a/tests/providerTransport.test.js
++++ b/tests/providerTransport.test.js
+@@ -24,3 +24,93 @@ it("binds image generation to the approved Bridge", () => {
+   const provider = { id: "host", preset: "nova-bridge", key: "fixture", pairedBase: "http://localhost:5005/v1", base: "https://elsewhere.example" };
+   expect(resolveImageBackend({ providers: [provider] }, { provider: "saved:host" })).toBeNull();
+ });
++
++/* corsfix: remote HTTPS providers go native on Android so a custom endpoint
++   with no CORS headers on its actual response is not blocked by the WebView;
++   local servers and Nova Bridge stay on fetch. */
++import { describe } from "vitest";
++import { needsNative } from "../src/lib/providerTransport.js";
++import { needsNative as needsNativeFromApi } from "../src/lib/api.js";
++
++describe("needsNative (corsfix)", () => {
++  it("sends remote HTTPS custom endpoints native", () => {
++    expect(needsNative("https://100milionseek.top/v1/models")).toBe(true);
++    expect(needsNative("https://bansos.gratis/v1/chat/completions")).toBe(true);
++    expect(needsNative("https://api.example.com/v1/messages")).toBe(true);
++    expect(needsNativeFromApi("https://100milionseek.top/v1/models")).toBe(true);
++  });
++
++  it("keeps LAN servers and Nova Bridge on fetch", () => {
++    expect(needsNative("http://localhost:5005/health")).toBe(false);
++    expect(needsNative("http://127.0.0.1:5005/v1/models")).toBe(false);
++    expect(needsNative("https://localhost:5005/health")).toBe(false);
++    expect(needsNative("http://192.168.1.5:5001/v1/models")).toBe(false);
++    expect(needsNative("https://my-pc.tail1234.ts.net/health")).toBe(false);
++  });
++
++  it("sends loopback HTTP providers native (AIS Companion in Neconyan)", () => {
++    expect(needsNative("http://127.0.0.1:41892/v1/models")).toBe(true);
++    expect(needsNative("http://127.0.0.1:41892/v1/chat/completions")).toBe(true);
++    expect(needsNative("http://localhost:41891/v1/models")).toBe(true);
++    expect(needsNative("http://127.0.0.1:11434/v1/models")).toBe(true);
++  });
++
++  it("rejects plain HTTP remote and garbage", () => {
++    expect(needsNative("http://api.example.com/v1/models")).toBe(false);
++    expect(needsNative("not a url")).toBe(false);
++  });
++});
++
++describe("providerFetch native routing (corsfix)", () => {
++  function stubNative() {
++    const listeners = { chunk: [], end: [], error: [] };
++    const stream = vi.fn(async ({ id }) => {
++      queueMicrotask(() => {
++        for (const l of listeners.chunk) l({ id, text: "{\"ok\":true}\n" });
++        for (const l of listeners.end) l({ id });
++      });
++      return { status: 200, headers: { "content-type": "application/json" } };
++    });
++    const plugin = {
++      stream,
++      cancel: vi.fn(async () => {}),
++      addListener: vi.fn(async (name, fn) => { listeners[name].push(fn); return { remove: () => {} }; }),
++    };
++    vi.stubGlobal("window", { Capacitor: { isNativePlatform: () => true, Plugins: { NovaHttp: plugin } } });
++    return { stream };
++  }
++  
++
++  it("routes a remote HTTPS provider request through NovaHttp, not fetch", async () => {
++    const { stream } = stubNative();
++    const fetchStub = vi.fn(async () => { throw new Error("fetch must not be used"); });
++    vi.stubGlobal("fetch", fetchStub);
++    const res = await providerFetch("https://100milionseek.top/v1/models", {
++      headers: { Authorization: "Bearer k" },
++    });
++    expect(stream).toHaveBeenCalledTimes(1);
++    expect(fetchStub).not.toHaveBeenCalled();
++    expect(res.status).toBe(200);
++    expect(await res.json()).toEqual({ ok: true });
++  });
++
++  it("keeps localhost on fetch even on a native platform", async () => {
++    const { stream } = stubNative();
++    const fetchStub = vi.fn(async () => new Response("{}", { status: 200 }));
++    vi.stubGlobal("fetch", fetchStub);
++    const res = await providerFetch("http://localhost:5005/health", {});
++    expect(stream).not.toHaveBeenCalled();
++    expect(fetchStub).toHaveBeenCalledTimes(1);
++    expect(res.status).toBe(200);
++  });
++
++  it("honours native:false for binary replies", async () => {
++    const { stream } = stubNative();
++    const fetchStub = vi.fn(async () => new Response("audio", { status: 200 }));
++    vi.stubGlobal("fetch", fetchStub);
++    await providerFetch("https://api.example.com/v1/audio/speech", { method: "POST", native: false, body: "{}" });
++    expect(stream).not.toHaveBeenCalled();
++    expect(fetchStub).toHaveBeenCalledTimes(1);
++    expect(fetchStub.mock.calls[0][1]).not.toHaveProperty("native");
++  });
++});
+diff --git a/tests/providers.test.js b/tests/providers.test.js
+index 253ac10..1e45a33 100644
+--- a/tests/providers.test.js
++++ b/tests/providers.test.js
+@@ -332,13 +332,19 @@ describe("services that refuse web pages", () => {
+     expect(calls[0].data.model).toBe("nvidia/nemotron");
+   });
+ 
+-  it("keeps other services on fetch in the app", async () => {
+-    const calls = stubStream([{ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] }]);
+-    const request = vi.fn();
++  /* corsfix: every remote HTTPS service goes native in the app, not only
++     the allow-listed ones, so custom endpoints without CORS headers work. */
++  it("sends other remote HTTPS services native in the app too", async () => {
++    const fetchSpy = vi.fn();
++    vi.stubGlobal("fetch", fetchSpy);
++    const text = `data: ${JSON.stringify({ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`;
++    const request = vi.fn(async () => ({ status: 200, headers: {}, data: text }));
+     vi.stubGlobal("window", { Capacitor: { isNativePlatform: () => true, Plugins: { CapacitorHttp: { request } } } });
+-    await streamChat({ settings: withProvider(newProvider("groq", { key: "gsk_1", model: "m" })), messages: [{ role: "user", content: "hi" }], onToken: () => {} });
+-    expect(calls).toHaveLength(1);
+-    expect(request).not.toHaveBeenCalled();
++    let out = "";
++    await streamChat({ settings: withProvider(newProvider("groq", { key: "gsk_1", model: "m" })), messages: [{ role: "user", content: "hi" }], onToken: (t) => { out += t; } });
++    expect(out).toBe("ok");
++    expect(request).toHaveBeenCalledTimes(1);
++    expect(fetchSpy).not.toHaveBeenCalled();
+   });
+ });
+ 
