@@ -1,0 +1,3166 @@
+diff --git a/capacitor.config.json b/capacitor.config.json
+index 2a8b443..698b49c 100644
+--- a/capacitor.config.json
++++ b/capacitor.config.json
+@@ -1,6 +1,6 @@
+ {
+-  "appId": "com.nova.roleplay",
+-  "appName": "Nova",
++  "appId": "com.nova.roleplay.fix",
++  "appName": "Nova Fix",
+   "webDir": "dist",
+   "android": {
+     "path": "mobile/android",
+diff --git a/mobile/android/app/build.gradle b/mobile/android/app/build.gradle
+index b3c2fac..535bca2 100644
+--- a/mobile/android/app/build.gradle
++++ b/mobile/android/app/build.gradle
+@@ -4,12 +4,12 @@ android {
+     namespace = "com.nova.roleplay"
+     compileSdk = rootProject.ext.compileSdkVersion
+     defaultConfig {
+-        applicationId "com.nova.roleplay"
++        applicationId "com.nova.roleplay.fix"
+         minSdkVersion rootProject.ext.minSdkVersion
+         targetSdkVersion rootProject.ext.targetSdkVersion
+         // versionCode only ever goes up (an installed build refuses a lower one).
+         // versionName comes from package.json, the one place the version is set.
+-        versionCode 41
++        versionCode 45
+         versionName new groovy.json.JsonSlurper().parse(rootProject.file("../../package.json")).version
+         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+         aaptOptions {
+diff --git a/mobile/android/app/src/main/java/com/nova/roleplay/NovaHttpPlugin.java b/mobile/android/app/src/main/java/com/nova/roleplay/NovaHttpPlugin.java
+index 69f8cea..54ef51c 100644
+--- a/mobile/android/app/src/main/java/com/nova/roleplay/NovaHttpPlugin.java
++++ b/mobile/android/app/src/main/java/com/nova/roleplay/NovaHttpPlugin.java
+@@ -35,9 +35,19 @@ public class NovaHttpPlugin extends Plugin {
+     /* cancelled before or while the connection opened */
+     private final Set<String> cancelled = ConcurrentHashMap.newKeySet();
+ 
++    /* Remote providers require HTTPS; plain HTTP is allowed only to this
++       device itself (loopback), for local provider servers such as AIS
++       Companion on 127.0.0.1. Nova Bridge traffic never comes through here. */
++    static boolean loopback(String host) {
++        return "localhost".equals(host) || "::1".equals(host) || "[::1]".equals(host)
++                || (host != null && host.matches("127\\.\\d+\\.\\d+\\.\\d+"));
++    }
++
+     static HttpURLConnection providerConnection(URL endpoint) throws java.io.IOException {
+-        if (!"https".equals(endpoint.getProtocol()) || endpoint.getUserInfo() != null) {
+-            throw new IllegalArgumentException("Native providers require HTTPS.");
++        boolean https = "https".equals(endpoint.getProtocol());
++        boolean loopbackHttp = "http".equals(endpoint.getProtocol()) && loopback(endpoint.getHost());
++        if ((!https && !loopbackHttp) || endpoint.getUserInfo() != null) {
++            throw new IllegalArgumentException("Native providers require HTTPS (HTTP only on loopback).");
+         }
+         HttpURLConnection conn = (HttpURLConnection) endpoint.openConnection();
+         conn.setInstanceFollowRedirects(false);
+diff --git a/mobile/android/app/src/main/res/values/strings.xml b/mobile/android/app/src/main/res/values/strings.xml
+index d4fd99f..a561082 100644
+--- a/mobile/android/app/src/main/res/values/strings.xml
++++ b/mobile/android/app/src/main/res/values/strings.xml
+@@ -1,7 +1,7 @@
+ <?xml version='1.0' encoding='utf-8'?>
+ <resources>
+-    <string name="app_name">Nova</string>
+-    <string name="title_activity_main">Nova</string>
+-    <string name="package_name">com.nova.roleplay</string>
+-    <string name="custom_url_scheme">com.nova.roleplay</string>
++    <string name="app_name">Nova Fix</string>
++    <string name="title_activity_main">Nova Fix</string>
++    <string name="package_name">com.nova.roleplay.fix</string>
++    <string name="custom_url_scheme">com.nova.roleplay.fix</string>
+ </resources>
+diff --git a/package.json b/package.json
+index dbc59ec..a018c86 100644
+--- a/package.json
++++ b/package.json
+@@ -1,7 +1,7 @@
+ {
+   "name": "nova",
+   "private": true,
+-  "version": "2.0.0",
++  "version": "2.0.0-corsfix5",
+   "type": "module",
+   "scripts": {
+     "dev": "vite",
+diff --git a/src/components/AiFill.jsx b/src/components/AiFill.jsx
+index 674081b..b516c1e 100644
+--- a/src/components/AiFill.jsx
++++ b/src/components/AiFill.jsx
+@@ -5,10 +5,10 @@ import { useLocalServers } from "./LocalServer.jsx";
+ import { ModelPicker } from "./models.jsx";
+ import { AccBtn, Block, Button, Field, Modal, Row, Segmented, TextArea, ToggleRow } from "./ui.jsx";
+ import { activity, activityModelLabel, cancelActivity, dismissActivity, runActivity, updateActivityResult, takeActivityOpen, takeActivityResult, useActivity, useActivityFocus } from "../lib/activity.js";
+-import { completeJson, hasKey, writerModelOf, writerModelPatch } from "../lib/api.js";
++import { completeJson, completeText, hasKey, writerIsLocal, writerModelOf, writerModelPatch } from "../lib/api.js";
+ import { undoToast } from "../lib/toast.js";
+ import { cardChecks } from "../lib/cardChecks.js";
+-import { AI_SCHEMAS, DEFAULT_STUDIO_PROMPT, STUDIO_PROMPTS, cardJobOf, fieldOf, resultFill, writeCard } from "../lib/cardStudio.js";
++import { AI_SCHEMAS, DEFAULT_STUDIO_PROMPT, STUDIO_PROMPTS, cardJobOf, fieldOf, resultFill, translateCard, writeCard } from "../lib/cardStudio.js";
+ 
+ /* The engine (schemas, prompts, coercion) lives in lib/cardStudio.js. */
+ export { AI_SCHEMAS, cardJobOf, cardSystem, cardUser } from "../lib/cardStudio.js";
+@@ -55,6 +55,12 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+   const questionJob = useActivity((jobs) => jobs.findLast((j) => cardJobOf(j, kind, itemId) && j.result?.questions));
+   const pending = questionJob?.result;
+   const [part, setPart] = useState(null);
++  /* faithful translation: an extra mode, off unless chosen; the creative
++     whole-card write above stays the default and is untouched */
++  const [translate, setTranslate] = useState(false);
++  /* no default addition field: the chips appear only once an addition is
++     actually written, and the user chooses where it goes */
++  const [additionField, setAdditionField] = useState(null);
+   const [reasoning, setReasoning] = useState("");
+   const [showReasoning, setShowReasoning] = useState(false);
+   const [showModel, setShowModel] = useState(false);
+@@ -85,6 +91,10 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+   const settled = useDeferredValue(kind === "characters" ? current : null);
+   const checks = useMemo(() => (settled ? cardChecks(settled) : []), [settled]);
+ 
++  /* after a translation ends — applied, failed or cancelled — the panel
++     returns to normal: no addition field stays chosen, no chips linger,
++     and the next translation starts clean */
++  const resetTranslate = () => { setTranslate(false); setAdditionField(null); setBrief(""); };
+   const fillRef = useRef(onFill);
+   fillRef.current = onFill;
+   const apply = (j) => {
+@@ -96,13 +106,18 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+     /* the form now has content: the box becomes "what to change", empty */
+     setBrief("");
+     setPart(null);
++    if (result.translated) { setTranslate(false); setAdditionField(null); }
+     setWarn(crowded(kind, values));
+     const missing = result.missing?.map((k) => fieldOf(schema, k)?.label).filter(Boolean);
+-    const what = missing?.length ? `Draft filled · missing ${missing.join(", ")}` : key ? `${fieldOf(schema, key)?.label || "Part"} rewritten` : "Card written";
++    const untranslated = result.untranslated?.map((k) => fieldOf(schema, k)?.label || k).filter(Boolean);
++    const what = untranslated?.length ? `Translated · kept untranslated: ${untranslated.join(", ")}`
++      : result.translated ? "Card translated"
++      : missing?.length ? `Draft filled · missing ${missing.join(", ")}` : key ? `${fieldOf(schema, key)?.label || "Part"} rewritten` : "Card written";
+     undoToast(what, () => { if (typeof restore === "function") restore(); setWarn(false); });
+   };
+   useEffect(() => {
+     if (!job) return;
++    if (job.status === "error" && translate) resetTranslate();
+     if (job.status === "running") watched.current.add(job.id);
+     else if (job.status === "done" && job.result !== undefined && watched.current.has(job.id)) {
+       watched.current.delete(job.id);
+@@ -142,12 +157,13 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+     const snapshot = pending ? {
+       ...pending.snapshot, interview: false,
+       clarifications: pending.questions.map((question, i) => ({ question, answer: pending.answers[i]?.trim() || "" })),
+-    } : { brief, current, part: field?.key || null, prompt: custom ? promptText : STUDIO_PROMPTS[promptMode], interview };
++    } : translate && current ? { translate: true, current, instruction: brief, additionField, part: field?.key || null }
++      : { brief, current, part: field?.key || null, prompt: custom ? promptText : STUDIO_PROMPTS[promptMode], interview };
+     try {
+       await runActivity({
+         kind: "Card Studio · " + schema.label, owner: { cardKind: kind, itemId: itemId || null },
+         dedupeKey: `card:${kind}:${itemId || "new"}`, model: activityModelLabel(settings, writer),
+-        phase: snapshot.interview ? "Reading the brief" : snapshot.part ? `Rewriting ${fieldOf(schema, snapshot.part).label.toLowerCase()}` : "Writing the card",
++        phase: snapshot.translate ? "Translating…" : snapshot.interview ? "Reading the brief" : snapshot.part ? `Rewriting ${fieldOf(schema, snapshot.part).label.toLowerCase()}` : "Writing the card",
+       }, async (h) => {
+         watched.current.add(h.id);
+         let phase = null;
+@@ -156,7 +172,39 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+           onReasoning: (t) => { if (phase) h.phase(phase); setReasoning((r) => r + t); },
+           onProgress: () => { if (phase) h.phase(phase); },
+         });
+-        const out = await writeCard({ kind, ...snapshot, ask, signal: h.signal, onPhase: (p) => { phase = p; h.phase(p); } });
++        /* faithful translation asks for plain text only: a JSON contract
++           around Janitor HTML and long fields is where it used to break.
++           Each request has its own deadline so one hung field cannot stall
++           the card; cancelling the job aborts every request at once. */
++        const local = writerIsLocal(settings);
++        const askText = async (system, user) => {
++          const ctl = new AbortController();
++          const abort = () => ctl.abort(h.signal.reason);
++          if (h.signal.aborted) abort();
++          else h.signal.addEventListener("abort", abort, { once: true });
++          const timer = setTimeout(() => ctl.abort(new DOMException("Translation request timed out", "TimeoutError")), local ? 180000 : 90000);
++          try {
++            const out = await completeText({
++              settings, system, user, signal: ctl.signal, activity: h, maxTokens: 6000, ownProgress: true,
++              onReasoning: (t) => setReasoning((r) => r + t),
++            });
++            return typeof out === "string" ? out : out?.text || "";
++          } finally {
++            clearTimeout(timer);
++            h.signal.removeEventListener("abort", abort);
++          }
++        };
++        const onPhase = (p) => { phase = p; h.phase(p); };
++        const out = snapshot.translate
++          ? { translated: true, ...(await translateCard({
++              kind, current: snapshot.current, instruction: snapshot.instruction,
++              additionField: snapshot.additionField, part: snapshot.part,
++              concurrency: writerIsLocal(settings) ? 1 : 3,
++              retryDelayMs: writerIsLocal(settings) ? 1500 : 400,
++              ask: askText, signal: h.signal, onPhase,
++              onProgress: (pct) => h.progress(pct),
++            })) }
++          : await writeCard({ kind, ...snapshot, ask, signal: h.signal, onPhase });
+         h.signal.throwIfAborted();
+         /* an older finished result for this card is superseded */
+         for (const previous of activity.get()) {
+@@ -170,8 +218,8 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+     }
+   };
+ 
+-  const stop = () => job && cancelActivity(job.id);
+-  const discard = () => held && takeActivityResult(held.id);
++  const stop = () => { if (job) cancelActivity(job.id); if (translate) resetTranslate(); };
++  const discard = () => { if (held) takeActivityResult(held.id); if (translate) resetTranslate(); };
+   const label = schema.label;
+   const subtitle = running
+     ? job.phase || "Writing…"
+@@ -220,12 +268,13 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+                   {!running && <Button type="button" onClick={() => takeActivityResult(questionJob.id)}>Discard interview</Button>}
+                 </div>
+               ) : <>
+-                <Field label={current ? "What to change" : `Your ${label}, in your own words`}>
++                <Field label={translate && current ? "Optional addition" : current ? "What to change" : `Your ${label}, in your own words`}>
+                   <TextArea
+                     rows={current ? 3 : 5}
+                     value={brief}
+-                    onChange={(e) => setBrief(e.target.value)}
+-                    placeholder={current ? (field ? `How should the ${field.label.toLowerCase()} change? (optional)` : "Darker, give her a brother, more openings… (optional)") : schema.placeholder}
++                    onChange={(e) => { setBrief(e.target.value); if (!e.target.value.trim()) setAdditionField(null); }}
++                    placeholder={translate && current ? "Leave empty for a faithful translation. Or ask for one addition, then choose the field it goes to below"
++                      : current ? (field ? `How should the ${field.label.toLowerCase()} change? (optional)` : "Darker, give her a brother, more openings… (optional)") : schema.placeholder}
+                   />
+                 </Field>
+ 
+@@ -242,6 +291,37 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+                   </div>
+                 )}
+ 
++                {current && translate && brief.trim() && (
++                  <div className="space-y-1.5">
++                    <p className="nv-label">Addition goes to</p>
++                    <div role="radiogroup" aria-label="Field the addition goes to" className="flex flex-wrap gap-1.5">
++                      {schema.fields.filter((f) => !f.list && !f.entries).map((f) => {
++                        const on = additionField === f.key;
++                        return (
++                          <Button key={f.key} type="button" size="sm" selected={on} role="radio" aria-checked={on}
++                            data-on={on ? "1" : undefined} onClick={() => setAdditionField(f.key)}>
++                            {f.label}
++                          </Button>
++                        );
++                      })}
++                    </div>
++                    {!additionField && (
++                      <p className="text-[13px] text-[var(--nv-muted)] leading-relaxed" role="status">
++                        Choose where the addition goes before translating.
++                      </p>
++                    )}
++                    <p className="text-[13px] text-[var(--nv-muted)] leading-relaxed">
++                      {field ? `Only the ${field.label.toLowerCase()} is translated, as it is` : "Every field is translated as it is"} — nothing skipped, shortened or added. Empty fields stay empty.
++                    </p>
++                  </div>
++                )}
++
++                {current && translate && !brief.trim() && (
++                  <p className="text-[13px] text-[var(--nv-muted)] leading-relaxed">
++                    {field ? `Only the ${field.label.toLowerCase()} is translated, as it is` : "Every field is translated as it is"} — nothing skipped, shortened or added. Empty fields stay empty.
++                  </p>
++                )}
++
+                 {current && (
+                   <div className="space-y-1.5">
+                     <p className="nv-label">Part</p>
+@@ -269,6 +349,11 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+ 
+                 <Block>
+                   <Row label="Written by" value={activityModelLabel(settings, writer)} onClick={() => setShowModel(true)} />
++                  {current && (
++                    <ToggleRow title="Faithful translation" sub="Translates every field into Arabic as it is, one field at a time. Nothing skipped or added."
++                      on={translate} onClick={() => setTranslate(!translate)} />
++                  )}
++                  <>
+                   <ToggleRow title="Interview questions" sub="It asks a few questions before it writes."
+                     on={interview} onClick={() => { setInterview(!interview); store({ interview: !interview }); }} />
+                   <div className="nv-set-pad">
+@@ -294,6 +379,7 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+                     {fileError && <p role="alert" className="nv-form-error">{fileError}</p>}
+                   </>}
+                   </div>
++                  </>}
+                 </Block>
+               </>}
+ 
+@@ -323,13 +409,14 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+                 </div>
+               ) : (
+                 <AccBtn
+-                  disabled={noKey || (!pending && ((!current && !brief.trim()) || (custom && !promptText.trim())))}
++                  disabled={noKey || (!pending && translate && !!brief.trim() && !additionField)
++                    || (!pending && !translate && ((!current && !brief.trim()) || (custom && !promptText.trim())))}
+                   onClick={write}
+                   size="lg"
+                   icon={Wand2}
+                   className="w-full"
+                 >
+-                  {pending ? "Finish card" : current ? (field ? `Rewrite ${field.label.toLowerCase()}` : "Rewrite") : `Write the ${label}`}
++                  {pending ? "Finish card" : translate && current ? "Translate faithfully" : current ? (field ? `Rewrite ${field.label.toLowerCase()}` : "Rewrite") : `Write the ${label}`}
+                 </AccBtn>
+               )}
+ 
+diff --git a/src/components/LorebookForm.jsx b/src/components/LorebookForm.jsx
+index 62a6f2e..171540d 100644
+--- a/src/components/LorebookForm.jsx
++++ b/src/components/LorebookForm.jsx
+@@ -1,5 +1,5 @@
+ import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+-import { ArrowUpDown, BookOpen, Check, Download, Ellipsis, Plus, Search, Upload, X } from "lucide-react";
++import { ArrowUpDown, BookOpen, Check, Download, Ellipsis, Languages, Plus, Search, Upload, X } from "lucide-react";
+ import { DeleteRow } from "./DeleteRow.jsx";
+ import { EditorPage, TextField } from "./EditorPage.jsx";
+ import { Fold, SelectRow } from "./SettingRows.jsx";
+@@ -7,6 +7,8 @@ import { ActionMenu, Block, Button, EmptyState, Modal, Segmented, TextInput, Tog
+ import { fileSafe, saveFile, utf8 } from "../lib/cards.js";
+ import { entryLabel, lorePlace, loreRules, newBook, newEntry, parseLorebook, toWorldInfo } from "../lib/lore.js";
+ import { showToast, undoToast } from "../lib/toast.js";
++import { completeText, hasKey } from "../lib/api.js";
++import { translateLoreEntry } from "../lib/cardStudio.js";
+ import { useWide } from "../lib/wide.js";
+ 
+ /* ---------- lorebook editor ----------
+@@ -76,7 +78,7 @@ const labelOf = (e) => entryLabel({ comment: e.comment, keys: keyList(e.keysText
+ /* Rows of one height; over 60 only those in view (and a few around) are in
+    the page. `seek`: the row to bring into view. */
+ const ROW = 60, FEW = 60, AROUND = 8;
+-function EntryRows({ entries, openId, onOpen, seek }) {
++function EntryRows({ entries, openId, onOpen, seek, onTranslate, translatingId, entryStatus }) {
+   const root = useRef(null);
+   const [from, setFrom] = useState(0);
+   const [fit, setFit] = useState(24);
+@@ -110,11 +112,22 @@ function EntryRows({ entries, openId, onOpen, seek }) {
+       {shown.map((e, i) => {
+         const off = e.enabled === false;
+         return (
+-          <li key={e.id} style={{ top: (first + i) * ROW }}>
++          <li key={e.id} className="nv-lore-li" style={{ top: (first + i) * ROW }}>
+             <button type="button" className="nv-lore-row" data-off={off ? "1" : undefined} aria-current={openId === e.id ? "true" : undefined} onClick={() => onOpen(e.id)}>
+               <span className="nv-ed-item-text"><span>{labelOf(e)}</span><span>{e.content.slice(0, 120) || "No text yet"}</span></span>
+               {(off || e.constant) && <span className="nv-ed-note">{off ? "Off" : "Always on"}</span>}
+             </button>
++            {entryStatus?.[e.id] && (
++              <span className="nv-ed-note" role="status" data-entry-status={entryStatus[e.id]}>
++                {entryStatus[e.id] === "working" ? "Translating…" : entryStatus[e.id] === "done" ? "Translated" : "Failed"}
++              </span>
++            )}
++            {onTranslate && (
++              <Button type="button" variant="icon" size="sm" icon={Languages}
++                title={`Translate this entry: ${labelOf(e)}`} aria-label={`Translate entry ${labelOf(e)}`}
++                disabled={!!translatingId} data-busy={translatingId === e.id ? "1" : undefined}
++                onClick={() => onTranslate(e)} />
++            )}
+           </li>
+         );
+       })}
+@@ -202,7 +215,7 @@ function EntryFields({ e, set, onDelete }) {
+   );
+ }
+ 
+-export function LorebookForm({ initial, title, onSave, onClose, embeddedIn }) {
++export function LorebookForm({ initial, title, onSave, onClose, embeddedIn, settings, cardContext }) {
+   const wide = useWide();
+   const [book, setBook] = useState(() => {
+     const b = initial || newBook();
+@@ -215,6 +228,8 @@ export function LorebookForm({ initial, title, onSave, onClose, embeddedIn }) {
+   const [sort, setSort] = useState("added");
+   const [menu, setMenu] = useState(null); // { at, what: "more" | "sort" }
+   const [err, setErr] = useState(null);
++  const [translatingId, setTranslatingId] = useState(null);
++  const [entryStatus, setEntryStatus] = useState({});
+   const file = useRef(null);
+ 
+   const search = useDeferredValue(q);
+@@ -237,6 +252,41 @@ export function LorebookForm({ initial, title, onSave, onClose, embeddedIn }) {
+     undoToast("Entry deleted", () => setBook((b) => ({ ...b, entries: b.entries.toSpliced(i, 0, e) })));
+   };
+ 
++  /* one entry alone, from its own button: title and content translated,
++     activation keys keep their originals and gain Arabic equivalents,
++     settings untouched; a failed part keeps its original and is named */
++  const translateEntry = async (draft) => {
++    if (translatingId) return;
++    if (!settings || !hasKey(settings)) { setErr("Add a provider and key in Settings first."); return; }
++    setErr(null);
++    setTranslatingId(draft.id);
++    setEntryStatus((m) => ({ ...m, [draft.id]: "working" }));
++    const label = labelOf(draft);
++    try {
++      const entry = { ...draft, keys: keyList(draft.keysText), secondaryKeys: keyList(draft.secondaryText) };
++      delete entry.keysText; delete entry.secondaryText;
++      const ask = async (system, user) => {
++        const out = await completeText({ settings, system, user, maxTokens: 4000 });
++        return typeof out === "string" ? out : out?.text || "";
++      };
++      const { entry: done, failed } = await translateLoreEntry({
++        entry, card: cardContext || { name: book.name || "", description: book.description || "" }, ask,
++      });
++      setEntry(draft.id, {
++        comment: done.comment, content: done.content,
++        keysText: keyText(done.keys), secondaryText: keyText(done.secondaryKeys),
++      });
++      setEntryStatus((m) => ({ ...m, [draft.id]: failed.length ? "failed" : "done" }));
++      if (failed.length) showToast(`Kept untranslated in ${label}: ${failed.join(", ")}`);
++      else showToast(`Entry translated: ${label}`);
++    } catch (x) {
++      setEntryStatus((m) => ({ ...m, [draft.id]: "failed" }));
++      setErr(x?.message || "That entry could not be translated.");
++    } finally {
++      setTranslatingId(null);
++    }
++  };
++
+   const finished = () => ({
+     ...book,
+     name: book.name.trim() || (embeddedIn ? `${embeddedIn}'s lorebook` : "Untitled lorebook"),
+@@ -294,7 +344,7 @@ export function LorebookForm({ initial, title, onSave, onClose, embeddedIn }) {
+     {none
+       ? <EmptyState icon={BookOpen} title="No entries yet" subtitle="An entry is a fact that is sent when its words come up in the chat." action={<Button type="button" icon={Plus} onClick={addEntry}>Add an entry</Button>} />
+       : shown.length
+-        ? <div className={wide ? "nv-lore-scroll" : undefined}><EntryRows entries={shown} openId={wide ? open?.id : null} onOpen={setOpenId} seek={openId} /></div>
++        ? <div className={wide ? "nv-lore-scroll" : undefined}><EntryRows entries={shown} openId={wide ? open?.id : null} onOpen={setOpenId} seek={openId} onTranslate={settings ? translateEntry : null} translatingId={translatingId} entryStatus={entryStatus} /></div>
+         : <p className="nv-ed-empty">Nothing matches.</p>}
+   </>;
+   const fields = open && <EntryFields key={open.id} e={open} set={(patch) => setEntry(open.id, patch)} onDelete={() => dropEntry(open)} />;
+diff --git a/src/components/RP.jsx b/src/components/RP.jsx
+index bae5d30..70c5388 100644
+--- a/src/components/RP.jsx
++++ b/src/components/RP.jsx
+@@ -1,10 +1,15 @@
+ import React from "react";
+ import { RP_SPAN, hideNotes, tidyRP } from "../lib/text.js";
+-import { displayHtml } from "../lib/html.js";
++import { displayHtml, greetingHtml, hasGreetingImage } from "../lib/html.js";
+ 
+ /* `display` is the active prompt's display regex (html.js), with the
+    message's role and depth; with none, the text is shown as text. */
+-export const RP = React.memo(function RP({ text, display, role = "assistant", depth = 0 }) {
++export const RP = React.memo(function RP({ text, display, role = "assistant", depth = 0, opening = false }) {
++  /* an opening's pictures show as pictures, sanitised https only */
++  if (opening && hasGreetingImage(text)) {
++    const html = greetingHtml(text);
++    if (html != null) return <div className="nv-html nv-greeting" dangerouslySetInnerHTML={{ __html: html }} />;
++  }
+   if (display?.length) {
+     const html = displayHtml(text, display, role, depth);
+     if (html != null) return <div className="nv-html nv-pv" dangerouslySetInnerHTML={{ __html: html }} />;
+diff --git a/src/components/forms.jsx b/src/components/forms.jsx
+index 1f436c8..49ad0c6 100644
+--- a/src/components/forms.jsx
++++ b/src/components/forms.jsx
+@@ -16,6 +16,36 @@ import { calculateCardTokens, formatTokens } from "../lib/tokens.js";
+ 
+ import { DESCRIPTION, PERSONALITY, dialogueEntries, dialogueText, profileSections, profileText, strings } from "../lib/characterTemplate.js";
+ import { EntryList, ProfileFields } from "./CharacterProfile.jsx";
++import { hasHtml, htmlToStructured, structuredToHtml } from "../lib/janitor.js";
++import { cardPreviewHtml, greetingHtml, hasGreetingImage } from "../lib/html.js";
++
++/* A Janitor description/notes field: the author's design (images, colours,
++   links) shown formatted in a sanitised preview, never as raw HTML in the
++   edit box. Editing works on the structured plain text (⟦IMG0⟧ stands for
++   a picture) and rebuilds clean HTML, so the original design survives. */
++function HtmlField({ label, ai, value, onChange, hint }) {
++  const [editing, setEditing] = useState(false);
++  const prepared = useMemo(() => htmlToStructured(value || ""), [value]);
++  const preview = useMemo(() => cardPreviewHtml(value || ""), [value]);
++  if (!hasHtml(value)) {
++    return <TextField label={label} ai={ai} rows={8} value={value || ""} onChange={onChange} hint={hint} />;
++  }
++  return (
++    <div className="min-w-0">
++      <FieldHead label={label} name={label} text={prepared.text} ai={ai} />
++      {preview
++        ? <div className="nv-card-html" dir="auto" dangerouslySetInnerHTML={{ __html: preview }} />
++        : <div className="nv-card-html" dir="auto">{prepared.text}</div>}
++      <Block>
++        <ToggleRow title="Edit text" sub="Plain structured text; pictures and links keep their places" on={editing} onClick={() => setEditing(!editing)} />
++      </Block>
++      {editing && (
++        <TextField label={`${label} text`} rows={8} value={prepared.text}
++          onChange={(t) => onChange(structuredToHtml(t, prepared))} hint={hint} />
++      )}
++    </div>
++  );
++}
+ 
+ /* the first words of a text, for its row */
+ const firstWords = (text) => String(text || "").replace(/[*_#>`]/g, "").replace(/\s+/g, " ").trim().slice(0, 140);
+@@ -35,6 +65,13 @@ const usePutBack = (rows, onChange) => {
+    One opening is the normal case: a single box with no numbering and no
+    name. From the second one on they are rows with their first words, in the
+    order the chat offers them; an unnamed one is numbered there too. */
++/* an opening's pictures, shown as they will appear in the chat */
++function GreetingPreview({ text }) {
++  const html = useMemo(() => (hasGreetingImage(text) ? greetingHtml(text) : null), [text]);
++  if (!html) return null;
++  return <div className="nv-card-html" dir="auto" aria-label="Opening preview" dangerouslySetInnerHTML={{ __html: html }} />;
++}
++
+ export function GreetingsEditor({ value, onChange, single = "First message", plural = "Openings", placeholder, hint }) {
+   const rows = value?.length ? value : [{ id: "new", label: "", text: "" }];
+   const many = rows.length > 1;
+@@ -58,9 +95,13 @@ export function GreetingsEditor({ value, onChange, single = "First message", plu
+           fields={(g, i) => <>
+             <TextField line label="Name" value={g.label} onChange={(v) => patch(i, "label", v)} placeholder="Late for the train" />
+             <TextField label="Text" rows={5} value={g.text} onChange={(v) => patch(i, "text", v)} placeholder={placeholder} />
++            <GreetingPreview text={g.text} />
+           </>} />
+       </> : (
+-        <TextField label={single} ai="greetings" rows={5} value={rows[0].text} onChange={(v) => patch(0, "text", v)} placeholder={placeholder} hint={hint} />
++        <>
++          <TextField label={single} ai="greetings" rows={5} value={rows[0].text} onChange={(v) => patch(0, "text", v)} placeholder={placeholder} hint={hint} />
++          <GreetingPreview text={rows[0].text} />
++        </>
+       )}
+       <Button type="button" icon={Plus} onClick={add}>Add another opening</Button>
+     </div>
+@@ -229,7 +270,9 @@ export function CharacterForm({ initial, settings, onSave, onSettings, onClose }
+     { id: "about", title: "About", body: <>
+       {advanced
+         ? <ProfileFields fields={DESCRIPTION} value={f.description} onChange={(v) => set("description", v)} />
+-        : <TextField label="Description" ai="description" rows={8} value={description} onChange={(v) => set("description", v)}
++        : hasHtml(description)
++          ? <HtmlField label="Description" ai="description" value={description} onChange={(v) => set("description", v)} />
++          : <TextField label="Description" ai="description" rows={8} value={description} onChange={(v) => set("description", v)}
+             placeholder="How they look, their past, their habits, the way they speak" />}
+       <Block>
+         <ToggleRow title="Advanced" sub="Description, personality and example talk as separate fields" on={advanced} onClick={() => setAdvanced(!advanced)} />
+@@ -273,7 +316,10 @@ export function CharacterForm({ initial, settings, onSave, onSettings, onClose }
+     { id: "lorebook", title: "Lorebook", note: book || null, body:
+       <BookRow book={f.lorebook} onOpen={() => setEditBook(true)} /> },
+     { id: "notes", title: "Notes", body:
+-      <TextField label="About this card" ai="creatorNotes" rows={5} value={f.creatorNotes || ""} onChange={(v) => set("creatorNotes", v)}
++      hasHtml(f.creatorNotes)
++        ? <HtmlField label="About this card" ai="creatorNotes" value={f.creatorNotes} onChange={(v) => set("creatorNotes", v)}
++            hint="Shown to you, never sent to the model." />
++        : <TextField label="About this card" ai="creatorNotes" rows={5} value={f.creatorNotes || ""} onChange={(v) => set("creatorNotes", v)}
+         placeholder="For whoever plays this card" hint="Shown to you, never sent to the model." /> },
+     { id: "look", title: "Look", body: <>
+       <ThemeSection theme={f.theme} onChange={(t) => set("theme", t)} />
+@@ -320,6 +366,8 @@ export function CharacterForm({ initial, settings, onSave, onSettings, onClose }
+       {editBook && (
+         <LorebookForm
+           initial={f.lorebook}
++          settings={settings}
++          cardContext={{ name: f.name, tagline: f.tagline || "", description, personality, scenario: f.scenario || "", tags: strings(f.tags) }}
+           embeddedIn={f.name || "This character"}
+           title={`${f.name || "Character"} lorebook`}
+           onSave={(b) => { setF((p) => withBook(p, b)); setEditBook(false); }}
+@@ -627,6 +675,8 @@ export function UniverseForm({ initial, existingCharacters, settings, onSave, on
+       {editBook && (
+         <LorebookForm
+           initial={f.lorebook}
++          settings={settings}
++          cardContext={{ name: f.name, tagline: f.tagline || "", description: f.story || "", scenario: f.rules || "", tags: strings(f.tags) }}
+           embeddedIn={f.name || "This universe"}
+           title={`${f.name || "Universe"} lorebook`}
+           onSave={(b) => { setF((p) => withBook(p, b)); setEditBook(false); }}
+diff --git a/src/components/ui.jsx b/src/components/ui.jsx
+index ad55989..504456c 100644
+--- a/src/components/ui.jsx
++++ b/src/components/ui.jsx
+@@ -352,7 +352,7 @@ export function useBackLayer(onBack, el) {
+    dialog, which a stray tap used to dismiss before it was even read) */
+ /* `dirty`: it holds something typed and not saved. Every way out but its own
+    buttons (arrow, X, scrim, Escape, back, edge swipe) then asks first. */
+-export function Modal({ title, onClose, children, wide = false, screen = false, fill = false, fixed = false, action, scrimCloses = true, popup = false, menu = false, footer, head, dirty = false }) {
++export function Modal({ title, onClose, children, wide = false, screen = false, fill = false, fixed = false, action, scrimCloses = true, popup = false, menu = false, footer, head, dirty = false, portal = false }) {
+   const self = useRef({});
+   const previousFocus = useRef(null);
+   const parent = useContext(ModalParent);
+@@ -518,7 +518,7 @@ export function Modal({ title, onClose, children, wide = false, screen = false,
+   ) : (
+     /* Every sheet is a centred pop-up, on a phone too: no bottom sheet, no
+        drag handle. Its body is the only scroller; `footer` stays in view. */
+-    <div className="nv-kb nv-safe-x fixed inset-0 z-50 flex items-center justify-center p-4" style={{ paddingTop: "max(1rem, var(--sa-t))", paddingBottom: "max(1rem, var(--sa-b), calc(var(--kb, 0px) / var(--nv-ui-scale)))" }}>
++    <div className="nv-kb nv-safe-x nv-modal-host fixed inset-0 z-50 flex items-center justify-center p-4" style={{ paddingTop: "max(1rem, var(--sa-t))", paddingBottom: "max(1rem, var(--sa-b), calc(var(--kb, 0px) / var(--nv-ui-scale)))" }}>
+       <div className="nv-scrim nv-fade absolute inset-0" data-closing={c} style={{ background: "var(--nv-scrim)" }} onClick={scrimCloses ? shut : undefined} />
+       <div
+         ref={sheetRef}
+@@ -556,7 +556,11 @@ export function Modal({ title, onClose, children, wide = false, screen = false,
+       </Modal>
+     )}
+   </Dismiss.Provider></ModalParent.Provider>;
+-  if (nested && typeof document !== "undefined") {
++  /* Every modal renders at the root, never inside the scrolled page it
++     was opened from: an ancestor's scroll, transform or zoom could carry
++     the fixed surface off the screen (Chub's Filter and card details
++     escaped above/below the viewport from a scrolled list). */
++  if (typeof document !== "undefined") {
+     return createPortal(out, document.querySelector(".nv-root") || document.body);
+   }
+   return out;
+@@ -636,7 +640,7 @@ function Anchored({ place, onClose, children, width, title, menu = false }) {
+   return createPortal(
+     <Dismiss.Provider value={(after) => close(after)}>
+       <div
+-        ref={catcher} className="fixed inset-0 z-50" data-motion-hold=""
++        ref={catcher} className="nv-modal-host fixed inset-0 z-50" data-motion-hold=""
+         onPointerDown={(e) => { e.stopPropagation(); if (e.target === e.currentTarget) close(); }}
+         onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); if (e.target === e.currentTarget) close(); }}
+         onClick={(e) => e.stopPropagation()}
+diff --git a/src/lib/api.js b/src/lib/api.js
+index a39f524..d824ea4 100644
+--- a/src/lib/api.js
++++ b/src/lib/api.js
+@@ -1,4 +1,6 @@
+-import { providerFetch, checkProviderUrl, localHost, ProviderAddressError } from "./providerTransport.js";
++import { providerFetch, checkProviderUrl, localHost, needsNative, nativeAvailable, nativeFetch, ProviderAddressError } from "./providerTransport.js";
++
++export { needsNative };
+ import { NON_CHAT } from "./models.js";
+ import { ModelJsonError, parseModelJson, repairJsonRequest } from "./json.js";
+ import { PROVIDERS, activeProvider, bridgeTrusted, isLocalProvider, presetOf } from "./providers.js";
+@@ -56,6 +58,9 @@ function modelActivityRequest(opts, request, maxTokens, model = activeModel(opts
+       if (!value) return;
+       wrote = true;
+       chars = typeof value === "number" ? value : chars + value.length;
++      /* a caller counting its own units (faithful translation) owns the
++         percent and the phase; a per-request guess sat at 5% for minutes */
++      if (opts.ownProgress) return;
+       setPhase("Writing");
+       handle.progress(Math.min(95, chars / 3.5 / expected * 100));
+     };
+@@ -66,7 +71,7 @@ function modelActivityRequest(opts, request, maxTokens, model = activeModel(opts
+       ...opts, settings, signal,
+       onToken: (text) => { if (text) started = true; writing(text); opts.onToken?.(text); },
+       onProgress: (value) => { if (value) started = true; writing(value); opts.onProgress?.(value); },
+-      onReasoning: (text) => { if (text) { started = true; setPhase("Thinking"); } opts.onReasoning?.(text); },
++      onReasoning: (text) => { if (text) { started = true; if (!opts.ownProgress) setPhase("Thinking"); } opts.onReasoning?.(text); },
+       /* what Nova Bridge says it is waiting on ("Waiting for a free Gemini slot") */
+       onStatus: (text) => { if (text) setPhase(text); opts.onStatus?.(text); },
+       /* a local server's stage, while nothing has been written yet */
+@@ -273,93 +278,12 @@ export function endpointFor(settings) {
+ 
+ /* ---------- services that refuse web pages ----------
+ 
+-   A service marked `cors: false` sends no CORS headers, so the WebView blocks
+-   every request to it and it fails exactly like a dropped connection. In the
+-   Android app those requests go native, where the browser's cross-origin
+-   rules do not apply: through Nova's own NovaHttp plugin, which streams the
+-   reply and can be stopped, or, in a build without it, through Capacitor's
+-   native HTTP, which hands the body back whole. The SSE parsing reads either
+-   the same way. Everything else, and every request in a plain browser, is an
+-   ordinary fetch. */
+-const NO_CORS_HOSTS = new Set(
+-  PROVIDERS.filter((p) => p.cors === false).map((p) => new URL(p.base).hostname),
+-);
+-
+-export function needsNative(url) {
+-  let host = "";
+-  try { host = new URL(url).hostname; } catch { return false; }
+-  return NO_CORS_HOSTS.has(host);
+-}
+-
+-function nativePlugins() {
+-  const cap = globalThis.window?.Capacitor;
+-  return cap?.isNativePlatform?.() ? cap.Plugins || null : null;
+-}
+-
++   Remote HTTPS provider requests go native on Android (see
++   providerTransport.js): a service with no CORS headers on its actual
++   response is blocked by the WebView, and custom endpoints cannot be
++   allow-listed in advance. Local servers and Nova Bridge stay on fetch. */
+ const abortError = () => new DOMException("Aborted", "AbortError");
+ const NULL_BODY = new Set([101, 204, 205, 304]);
+-let streamIds = 0;
+-
+-/* A real streamed Response from NovaHttpPlugin. The plugin resolves once the
+-   status and headers are in, then sends the body as "chunk" events (whole
+-   lines, newlines kept) and finishes with "end" or "error". Listeners go in
+-   before the request starts so no early chunk is missed; Stop disconnects
+-   the native connection. */
+-async function nativeStream(plugin, url, init) {
+-  const { signal } = init;
+-  if (signal?.aborted) throw abortError();
+-  const id = `${Date.now().toString(36)}-${++streamIds}`;
+-  const encoder = new TextEncoder();
+-  const cancel = () => Promise.resolve(plugin.cancel({ id })).catch(() => {});
+-  let controller;
+-  let finished = false;
+-  let rejectHead;
+-  const headAborted = new Promise((_, reject) => { rejectHead = reject; });
+-  headAborted.catch(() => {});
+-
+-  const finish = (last) => {
+-    if (finished) return;
+-    finished = true;
+-    signal?.removeEventListener("abort", onAbort);
+-    for (const l of listeners) Promise.resolve(l).then((h) => h?.remove?.()).catch(() => {});
+-    try { last?.(); } catch {}
+-  };
+-  const onAbort = () => {
+-    cancel();
+-    rejectHead(abortError());
+-    finish(() => controller.error(abortError()));
+-  };
+-
+-  const body = new ReadableStream({
+-    start(c) { controller = c; },
+-    cancel() { if (!finished) { cancel(); finish(); } },
+-  });
+-  const listeners = [
+-    plugin.addListener("chunk", (e) => { if (e?.id === id && !finished) controller.enqueue(encoder.encode(e.text ?? "")); }),
+-    plugin.addListener("end", (e) => { if (e?.id === id) finish(() => controller.close()); }),
+-    plugin.addListener("error", (e) => {
+-      if (e?.id === id) finish(() => controller.error(new TypeError(e.message || "Network request failed")));
+-    }),
+-  ];
+-  await Promise.all(listeners);
+-  signal?.addEventListener("abort", onAbort, { once: true });
+-  if (signal?.aborted) { onAbort(); throw abortError(); }
+-
+-  let head;
+-  try {
+-    head = await Promise.race([
+-      plugin.stream({ id, url, method: init.method || "GET", headers: Object.fromEntries(new Headers(init.headers || {})), body: init.body ?? null }),
+-      headAborted,
+-    ]);
+-  } catch (e) {
+-    finish();
+-    if (e?.name === "AbortError" || signal?.aborted) throw abortError();
+-    /* shaped like fetch's own failure, so callers word it the same way */
+-    throw new TypeError(e?.message || "Network request failed");
+-  }
+-  const status = Number(head?.status) || 0;
+-  return new Response(NULL_BODY.has(status) ? null : body, { status, headers: head?.headers || {} });
+-}
+ 
+ /* fetch cannot tell how much of a request body has gone; an upload that
+    wants to show it (Sync's Send) goes by XMLHttpRequest instead, shaped like
+@@ -392,38 +316,12 @@ function xhrFetch(url, { method = "GET", headers = {}, body = null, signal, onUp
+ 
+ export async function send(url, init = {}) {
+   checkProviderUrl(url);
+-  const plugins = needsNative(url) && nativePlugins();
+-  if (!plugins && init.onUploadProgress && typeof XMLHttpRequest === "function") return xhrFetch(url, init);
+-  if (!plugins) return fetch(url, { ...init, redirect: "error" });
+-  if (plugins.NovaHttp && (init.body == null || typeof init.body === "string")) {
+-    return nativeStream(plugins.NovaHttp, url, init);
+-  }
+-  const http = plugins.CapacitorHttp;
+-  if (!http) return fetch(url, { ...init, redirect: "error" });
+-
+-  const { signal } = init;
+-  if (signal?.aborted) throw abortError();
+-  /* Capacitor's JSON body handling for string data differs between versions,
+-     so a JSON string still goes over as the object; anything else as is. */
+-  let data = init.body ?? undefined;
+-  if (typeof data === "string" && /json/i.test(new Headers(init.headers || {}).get("content-type") || "")) {
+-    try { data = JSON.parse(data); } catch {}
++  if (needsNative(url) && nativeAvailable()) {
++    const res = await nativeFetch(url, init);
++    if (res) return res;
+   }
+-  const request = http.request({
+-    url,
+-    method: init.method || "GET",
+-    headers: init.headers || {},
+-    data,
+-    responseType: "text",
+-    disableRedirects: true,
+-  });
+-  /* native HTTP cannot be cancelled; a stopped reply just stops waiting */
+-  const aborted = new Promise((_, reject) => {
+-    signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+-  });
+-  const r = await Promise.race([request, aborted]);
+-  const body = typeof r.data === "string" ? r.data : JSON.stringify(r.data ?? "");
+-  return new Response(body, { status: r.status, headers: r.headers || {} });
++  if (init.onUploadProgress && typeof XMLHttpRequest === "function") return xhrFetch(url, init);
++  return fetch(url, { ...init, redirect: "error" });
+ }
+ 
+ /* A request to the active provider. Nova Bridge moves when the router gives
+@@ -1447,6 +1345,13 @@ export function writerModelOf(settings) {
+ }
+ 
+ /* the settings patch that picks `id` as the writer for the active provider */
++/* a local endpoint or Nova Bridge is fed one request at a time (the AIS
++   bridge allows 2–3 a minute); a remote service takes a few at once */
++export function writerIsLocal(settings) {
++  const src = sourceOf(settings);
++  return src === "local" || src === "nova-bridge";
++}
++
+ export function writerModelPatch(settings, id) {
+   return { writerModels: { ...(settings?.writerModels || {}), [providerOf(settings).id]: id } };
+ }
+diff --git a/src/lib/cardStudio.js b/src/lib/cardStudio.js
+index 5ba112e..a8aa14f 100644
+--- a/src/lib/cardStudio.js
++++ b/src/lib/cardStudio.js
+@@ -1,6 +1,7 @@
+ /* Card Studio uses the selected writing prompt with the schema of the open form. */
+ import { DESCRIPTION, PERSONALITY, dialogueText, profileText, strings } from "./characterTemplate.js";
+ import { ModelJsonError, parseModelJson, repairJsonRequest, stripThinking } from "./json.js";
++import { hasHtml, htmlToStructured, isFakeGreeting, isRefusal, realNameOf, structuredToHtml } from "./janitor.js";
+ 
+ /* ---------- card shapes ----------
+ 
+@@ -271,7 +272,10 @@ export async function writeCard({ kind, brief = "", current = null, part = null,
+   };
+ 
+   const options = { prompt, interview: interview && !clarifications };
+-  const context = { current };
++  /* the lorebook is faithful-translation territory; the creative write
++     neither sees nor rewrites it */
++  const { lorebook: _book, ...creativeCurrent } = current || {};
++  const context = { current: current ? creativeCurrent : null };
+   const answers = clarifications && `Interview answers (unanswered choices are yours):\n${JSON.stringify(clarifications)}`;
+   const user = field ? partUser(schema, field, brief, context) : cardUser(schema, brief, context);
+   const out = await askJson(field ? partSystem(schema, field, options) : cardSystem(schema, options),
+@@ -302,6 +306,605 @@ export async function writeCard({ kind, brief = "", current = null, part = null,
+   return { card, missing };
+ }
+ 
++/* ---------- faithful translation (Nova Fix) ----------
++
++   An extra mode beside the creative whole-card write, never a replacement.
++   Plain text only, never a JSON contract: Janitor HTML full of quotes and
++   long explicit fields broke the JSON wrapper, so fields failed and kept
++   their originals. Every non-empty field is translated on its own request
++   in small chunks; HTML is cleaned to structured text first (images and
++   links travel as placeholders, never to the model) and rebuilt as clean
++   formatted HTML after. Fields duplicated verbatim (Janitor's description
++   = creator notes, personality = system prompt) are translated once and
++   the same result copied to both places, so one copy cannot fail while
++   its twin succeeds, and a rate-limited bridge is asked half as much.
++   Tags go in one combined request. Placeholder greetings ("None", ".")
++   are dropped, never translated. A long descriptive title becomes the
++   tagline when the card states a real name plainly. Empty fields stay
++   empty; a non-empty original is never replaced by an empty or refused
++   result — retried once more simply, then kept and reported. */
++
++export const TRANSLATE_SYSTEM = [
++  "You translate one field of a roleplay character card into Arabic, faithfully and completely.",
++  "Translate everything in the source text, every sentence, clause and point, with exactly the same meaning. Skip nothing, shorten nothing, summarise nothing, explain nothing, and add nothing of your own. No conversion, no invention, no commentary inside the text.",
++  "Do not soften anything: profanity, insults, boldness, roughness and explicit wording are translated at the same strength and in the same register. Never sanitise, euphemise, moralise or make the text politer than the original.",
++  "Keep the original's structure: paragraphs, line breaks, lists, headings (##) and emphasis (**bold**, *italic*) stay where they are. Do not reorganise the text into template sections.",
++  "Write clear Arabic with no ambiguity and no vague or poetic phrasing. Where the original is classic, casual, everyday-life language, keep that natural everyday tone in Arabic. Keep the original's tone and register throughout.",
++  "The identity context states the character's gender: every pronoun, adjective, participle and tag describing the character must agree with that gender in Arabic. Feminine forms for a female character, masculine forms for a male character, never the other way round.",
++  "Proper names follow the name glossary exactly, in its Arabic spelling, every time. A proper name not in the glossary is transliterated into Arabic; never leave a proper name in Latin letters. Numbers and macros such as {{user}} and {{char}} stay exactly as they are.",
++  "Placeholders such as ⟦IMG0⟧, ⟦LINK0⟧…⟦/LINK0⟧ and ⟦COLOR0⟧…⟦/COLOR0⟧ stand for images, links and colours: keep each one exactly as written, in its original position.",
++  "Return the translated text only, as plain text. No JSON, no code fences, no explanations, no preamble.",
++].join("\n");
++
++const TRANSLATE_SYSTEM_SIMPLE = [
++  "Translate the following text into clear, natural Arabic, completely and faithfully, every point with the same meaning.",
++  "Do not soften profanity, insults, boldness or roughness; keep the same strength. Add nothing, skip nothing, explain nothing.",
++  "Keep paragraphs, headings and emphasis. Numbers and {{user}}/{{char}} macros stay exactly as they are.",
++  "Follow the identity context for gender agreement and the name glossary for Arabic name spellings; never leave a proper name in Latin letters.",
++  "Keep placeholders such as ⟦IMG0⟧ exactly as written.",
++  "Return only the translation, as plain text.",
++].join("\n");
++
++const GLOSSARY_SYSTEM = [
++  "You transliterate proper names from a roleplay character card into Arabic.",
++  "For each name in the list, return one line in exactly this shape: Name = Arabic spelling",
++  "Use the natural, established Arabic spelling where one exists. Keep the same number of lines, in the same order.",
++  "Return only those lines, as plain text. No explanations.",
++].join("\n");
++
++const ADDITION_SYSTEM = [
++  "You write one addition for one field of a roleplay character card, in Arabic.",
++  "Write only the new text the user asked to add. Do not repeat, rewrite or summarise the field's existing text.",
++  "Write clear Arabic with no ambiguity and no vague or poetic phrasing: classic, casual, natural everyday-life language, matching the tone of the existing field.",
++  "Follow the identity context for gender agreement and the name glossary for Arabic name spellings. Numbers and macros such as {{user}} and {{char}} stay exactly as they are.",
++  "Return the new text only, as plain text. No JSON, no explanations.",
++].join("\n");
++
++const CHUNK_LIMIT = 4000; /* plain-text chunks: fewer, larger requests */
++
++/* split into chunks at paragraph/line boundaries, keeping the separator */
++export function chunkText(text, limit = CHUNK_LIMIT) {
++  if (text.length <= limit) return [{ text, sep: "" }];
++  const parts = [];
++  let rest = text;
++  while (rest.length > limit) {
++    let cut = rest.lastIndexOf("\n\n", limit);
++    if (cut < limit / 2) cut = rest.lastIndexOf("\n", limit);
++    if (cut < limit / 2) cut = rest.lastIndexOf(" ", limit);
++    if (cut <= 0) cut = limit;
++    const sep = rest.slice(cut).match(/^\s+/)?.[0] || "";
++    parts.push({ text: rest.slice(0, cut), sep });
++    rest = rest.slice(cut + sep.length);
++  }
++  if (rest) parts.push({ text: rest, sep: "" });
++  return parts;
++}
++
++/* how many requests one text will take, for honest progress */
++export function translationChunks(text) {
++  const html = hasHtml(text);
++  const prepared = html ? htmlToStructured(text).text : String(text || "");
++  return chunkText(prepared).length;
++}
++
++/* every translatable string in the card, with where it lives. Section
++   objects (the form's description/personality shape) are walked key by
++   key — a plain object field must never be silently skipped, which is
++   how Janitor descriptions stayed English while their notes translated. */
++function translateUnits(schema, card, part = null) {
++  const units = [];
++  const add = (field, label, text, set) => {
++    if (typeof text === "string" && text.trim()) units.push({ field: field.key, label, text, set });
++  };
++  const walk = (field, label, value, set) => {
++    if (typeof value === "string") add(field, label, value, set);
++    else if (Array.isArray(value)) value.forEach((item, i) => walk(field, label, item, (t) => { value[i] = t; }));
++    else if (value && typeof value === "object") {
++      for (const key of Object.keys(value)) walk(field, label, value[key], (t) => { value[key] = t; });
++    }
++  };
++  for (const field of schema.fields) {
++    if (part && field.key !== part) continue; /* Part scopes translation too */
++    if (field.key === "tags") continue; /* one combined request, below */
++    walk(field, field.label, card[field.key], (t) => { card[field.key] = t; });
++  }
++  return units;
++}
++
++
++/* ---------- identity, name glossary and audit (corsfix4) ----------
++
++   A serious translation carries the character with it: every request
++   states who the character is and their gender, so Arabic pronouns,
++   adjectives and tags agree (masculine tags on a female character were
++   the fatal fault that prompted this). Proper names are transliterated
++   once into a glossary and imposed verbatim on every field, so a name
++   cannot stay Latin in the description while the card name is Arabic.
++   Every result is audited before acceptance — numbers, macros and
++   placeholders identical, paragraphs not collapsed, no leftover English,
++   sane length — and a clear violation is retried once with the violation
++   named; if it remains, the original is kept and the field reported. */
++
++const flattenText = (value, out = []) => {
++  if (typeof value === "string") out.push(value);
++  else if (Array.isArray(value)) value.forEach((v) => flattenText(v, out));
++  else if (value && typeof value === "object") Object.values(value).forEach((v) => flattenText(v, out));
++  return out;
++};
++
++const stripMarkup = (t) => String(t || "")
++  .replace(/<[^>]+>/g, " ")
++  .replace(/\{\{[^}]+\}\}/g, " ")
++  .replace(/⟦[^⟧]+⟧/g, " ")
++  .replace(/https?:\/\/\S+/g, " ");
++
++export function identityOf(card) {
++  const name = String(card?.name || "").trim();
++  const tags = flattenText(card?.tags).join(" ");
++  const body = stripMarkup(flattenText([card?.description, card?.personality, card?.scenario, card?.greetings, card?.tagline]).join("\n"));
++  let gender = null;
++  if (/\b(female|woman|girl|mother|milf|she\/her)\b/i.test(tags)) gender = "female";
++  else if (/\b(male|man|boy|father|he\/him)\b/i.test(tags)) gender = "male";
++  else {
++    const f = (body.match(/\b(she|her|hers|herself|woman|girl|mother|daughter|sister|wife)\b/gi) || []).length;
++    const m = (body.match(/\b(he|him|his|himself|man|boy|father|son|brother|husband)\b/gi) || []).length;
++    if (f >= 3 && f > m * 2) gender = "female";
++    else if (m >= 3 && m > f * 2) gender = "male";
++  }
++  const tagline = stripMarkup(card?.tagline).replace(/\s+/g, " ").trim().slice(0, 160);
++  const lines = ["<identity>"];
++  if (name) lines.push(`Character: ${name}`);
++  if (gender === "female") lines.push("Gender: female. Every pronoun, adjective, participle and tag describing her must use feminine Arabic forms (هي، لها، صفات مؤنثة). Never masculine forms for her.");
++  else if (gender === "male") lines.push("Gender: male. Every pronoun, adjective, participle and tag describing him must use masculine Arabic forms (هو، له، صفات مذكرة). Never feminine forms for him.");
++  else lines.push("Gender: not stated. Match the source text's pronouns exactly.");
++  if (tagline) lines.push(`Card summary: ${tagline}`);
++  lines.push("</identity>");
++  return { name, gender, block: lines.join("\n") };
++}
++
++const NAME_STOP = new Set(("The A An And Or But If When While She Her Hers He Him His They Them Their It Its This That These Those "
++  + "You Your Yours I Me My We Our Is Are Was Were Be Been Being Am Do Does Did Done Have Has Had Will Would Can Could Should May Might Must "
++  + "Not No Yes In On At To Of For With Without From By As Into Over Under After Before Then Than So Such Only Also Just Very More Most Other "
++  + "One Two Three First Second New Old Young Long Short Good Bad Big Small High Low Full Empty True False "
++  + "January February March April May June July August September October November December "
++  + "Monday Tuesday Wednesday Thursday Friday Saturday Sunday "
++  + "Character Persona Role Age Appearance Personality Backstory Skills Speech Examples Example Rules Notes Note Context Route Routes "
++  + "Description Scenario Greetings Opening Openings Tags Tagline System Prompt Instructions Creator About Meet Cast "
++  + "Later Suddenly Finally Meanwhile However Instead Once Now Here There Inside Outside Behind Above Below Across Around Through "
++  + "During Without Within Upon Among Against Toward Towards Always Never Often Sometimes Perhaps Maybe Almost Already Still Again "
++  + "Together Alone Away Back Down Out Off Every Each Both All Any Some None").split(" "));
++
++/* repeated or plainly-stated proper names, never sentence-start noise */
++export function properNamesOf(card) {
++  const texts = flattenText(card).map(stripMarkup);
++  const counts = new Map();
++  const midSentence = new Set();
++  const seqRe = /\b[A-Z][\p{L}'’.-]+(?:\s+(?:[A-Z][\p{L}'’.-]+|of|the|de|van|von)){0,3}/gu;
++  for (const text of texts) {
++    for (const m of text.matchAll(seqRe)) {
++      let seq = m[0].trim().replace(/\s+(of|the|de|van|von)$/i, "").replace(/\.+$/, "");
++      const words = seq.split(/\s+/);
++      while (words.length && NAME_STOP.has(words[0])) words.shift();
++      while (words.length && NAME_STOP.has(words[words.length - 1])) words.pop();
++      if (!words.length) continue;
++      seq = words.join(" ");
++      if (words.length === 1 && (NAME_STOP.has(seq) || seq.length < 3)) continue;
++      counts.set(seq, (counts.get(seq) || 0) + 1);
++      const before = text.slice(Math.max(0, m.index - 2), m.index);
++      if (!/[.!?\n]\s*$/.test(before) && m.index > 0) midSentence.add(seq);
++    }
++  }
++  const cardName = String(card?.name || "").trim();
++  const picked = [...counts.entries()]
++    .filter(([seq, n]) => seq === cardName || cardName.includes(seq) || n >= 2 || seq.includes(" ") || midSentence.has(seq) || seq.length >= 4)
++    .sort((a, b) => b[1] - a[1] || b[0].length - a[0].length)
++    .slice(0, 24)
++    .map(([seq]) => seq);
++  /* a picked longer name absorbs its parts (Darth Vader over Vader) */
++  return picked.filter((seq) => !picked.some((other) => other !== seq && other.includes(seq)));
++}
++
++export function parseGlossary(text, names) {
++  const glossary = new Map();
++  for (const line of String(text || "").split("\n")) {
++    const m = line.match(/^\s*[-*]?\s*(.+?)\s*(?:=|:|→)\s*(.+?)\s*$/);
++    if (!m) continue;
++    const source = names.find((n) => n.toLowerCase() === m[1].trim().toLowerCase());
++    const arabic = m[2].trim();
++    if (source && /[؀-ۿ]/.test(arabic)) glossary.set(source, arabic);
++  }
++  return glossary;
++}
++
++const glossaryBlock = (glossary) => glossary.size
++  ? ["<name_glossary>", ...[...glossary.entries()].map(([n, ar]) => `${n} = ${ar}`),
++     "Use these Arabic spellings exactly, every time the name appears. Never leave a glossary name in Latin letters.", "</name_glossary>"].join("\n")
++  : "";
++
++const normDigits = (t) => String(t).replace(/[٠-٩]/g, (d) => "٠١٢٣٤٥٦٧٨٩".indexOf(d));
++const multiset = (t, re) => {
++  const map = new Map();
++  for (const m of String(t).matchAll(re)) map.set(m[0], (map.get(m[0]) || 0) + 1);
++  return map;
++};
++const sameMultiset = (a, b) => a.size === b.size && [...a.entries()].every(([k, n]) => b.get(k) === n);
++
++/* clear violations only; borderline style is the prompt's job, not this */
++export function auditTranslation(source, result, glossary = new Map()) {
++  const violations = [];
++  const src = String(source || "");
++  const res = String(result || "");
++  if (!res.trim()) return ["the result was empty"];
++  const numbers = (t) => multiset(normDigits(t), /\d+(?:[.,]\d+)?/g);
++  if (!sameMultiset(numbers(src), numbers(res))) {
++    violations.push(`numbers changed (source: ${[...numbers(src).keys()].join(", ") || "none"}; yours: ${[...numbers(res).keys()].join(", ") || "none"})`);
++  }
++  if (!sameMultiset(multiset(src, /\{\{[^}]+\}\}/g), multiset(res, /\{\{[^}]+\}\}/g))) {
++    violations.push("macros such as {{user}}/{{char}} were changed, dropped or added");
++  }
++  if (!sameMultiset(multiset(src, /⟦[^⟧]+⟧/g), multiset(res, /⟦[^⟧]+⟧/g))) {
++    violations.push("placeholders such as ⟦IMG0⟧ were changed, dropped or added");
++  }
++  const paras = (t) => t.split(/\n\s*\n/).filter((p) => p.trim()).length;
++  if (paras(src) >= 3 && paras(res) < Math.ceil(paras(src) * 0.6)) {
++    violations.push(`paragraphs collapsed (${paras(src)} in the source, ${paras(res)} in yours)`);
++  }
++  let leftover = res
++    .replace(/\{\{[^}]+\}\}/g, " ")
++    .replace(/⟦[^⟧]+⟧/g, " ")
++    .replace(/https?:\/\/\S+/g, " ")
++    .replace(/<START>/g, " ");
++  for (const name of glossary.keys()) leftover = leftover.split(name).join(" ");
++  const latin = leftover.match(/[A-Za-z]{2,}/g) || [];
++  const sourceLatin = (stripMarkup(src).match(/[A-Za-z]{2,}/g) || []).length;
++  const allowed = sourceLatin < 8 ? 2 : Math.max(2, Math.floor(sourceLatin * 0.1));
++  if (latin.length > allowed) {
++    violations.push(`untranslated English remains (${[...new Set(latin)].slice(0, 8).join(", ")})`);
++  }
++  if (src.length > 150) {
++    const ratio = res.length / src.length;
++    if (ratio < 0.3) violations.push("the result is far shorter than the source; text was dropped or summarised");
++    else if (ratio > 2.5) violations.push("the result is far longer than the source; text was added or explained");
++  }
++  return violations;
++}
++
++/* kept for compatibility: images are now protected inside htmlToStructured */
++export function protectImages(text) {
++  const images = [];
++  const masked = String(text || "").replace(/<img\b[^>]*>/gi, (tag) => {
++    images.push(tag);
++    return `⟦IMG${images.length - 1}⟧`;
++  });
++  return { masked, images };
++}
++
++export function restoreImages(text, images) {
++  let out = text;
++  images.forEach(([i, tag]) => {
++    const token = `⟦IMG${i}⟧`;
++    if (out.includes(token)) out = out.split(token).join(tag);
++    else out = `${out.replace(/\s+$/, "")}\n${tag}`;
++  });
++  return out;
++}
++
++const plainOf = (out) => {
++  const t = typeof out === "string" ? out : out?.text ?? out?.translated ?? out?.addition;
++  if (typeof t !== "string") return null;
++  const cleaned = t.replace(/^```(?:\w+)?\n?/, "").replace(/\n?```$/, "").trim();
++  return cleaned && !isRefusal(cleaned) ? cleaned : null;
++};
++
++const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
++
++/* The serious-translation engine shared by the card and by a single
++   lorebook entry: identity/gender context and a name glossary built once,
++   plain-text requests, audit with one named correction retry. */
++async function makeTranslator(contextCard, ask, { onPhase, signal, retryDelayMs = 1500, namesCard = null, onUnitDone = null } = {}) {
++  let successes = 0;
++  let lastError = null;
++  const timedOut = () => lastError?.name === "TimeoutError";
++  const askOnce = async (system, user) => {
++    try {
++      return plainOf(await ask(system, user));
++    } catch (e) {
++      if (e?.name === "AbortError") throw e;
++      lastError = e;
++      if (!successes && e?.name !== "TimeoutError") throw e; /* a dead endpoint fails fast */
++      return null;
++    }
++  };
++  /* one request, retried once with the simpler prompt after a short delay
++     (rate limits on the AIS bridge need the pause, not a hammer) */
++  const askField = async (system, user, simpleUser) => {
++    let text = await askOnce(system, user);
++    if (!text && timedOut()) return null; /* a timeout is not retried into another wait */
++    if (!text) {
++      if (retryDelayMs) await sleep(retryDelayMs);
++      signal?.throwIfAborted?.();
++      text = await askOnce(TRANSLATE_SYSTEM_SIMPLE, simpleUser || user);
++    }
++    if (text) successes += 1;
++    return text;
++  };
++
++  /* identity context rides every request; the name glossary is built
++     once, before any field, and imposed verbatim on all of them */
++  const identity = identityOf(contextCard);
++  const names = properNamesOf(namesCard || contextCard);
++  let glossary = new Map();
++  if (names.length) {
++    signal?.throwIfAborted?.();
++    onPhase?.("Preparing names…");
++    const gUser = `${identity.block}\nTransliterate these proper names into Arabic, one per line as "Name = Arabic spelling":\n<source>\n${names.join("\n")}\n</source>`;
++    let gText = await askOnce(GLOSSARY_SYSTEM, gUser);
++    glossary = parseGlossary(gText, names);
++    if (!timedOut() && glossary.size < Math.ceil(names.length / 2)) {
++      if (retryDelayMs) await sleep(retryDelayMs);
++      signal?.throwIfAborted?.();
++      gText = await askOnce(GLOSSARY_SYSTEM, gUser);
++      const again = parseGlossary(gText, names);
++      if (again.size > glossary.size) glossary = again;
++    }
++    if (glossary.size) successes += 1;
++    onUnitDone?.(1);
++  }
++  const context = [identity.block, glossaryBlock(glossary)].filter(Boolean).join("\n");
++
++  /* one chunk, audited: a clear violation (or an empty/refused reply) is
++     retried once with the violation named; still bad means the caller
++     keeps the original whole and reports the field */
++  const askAudited = async (user, source) => {
++    let text = await askOnce(TRANSLATE_SYSTEM, user);
++    let violations = text ? auditTranslation(source, text, glossary) : ["the result was empty or refused"];
++    if (text && !violations.length) { successes += 1; return text; }
++    if (!text && timedOut()) return null;
++    if (retryDelayMs) await sleep(retryDelayMs);
++    signal?.throwIfAborted?.();
++    const correction = `${user}\n\nYour previous attempt broke these rules: ${violations.join("; ")}. Translate the source again completely, every point with the same meaning, fixing exactly those faults. Return only the translation.`;
++    text = await askOnce(TRANSLATE_SYSTEM_SIMPLE, correction);
++    violations = text ? auditTranslation(source, text, glossary) : ["empty"];
++    if (text && !violations.length) { successes += 1; return text; }
++    return null;
++  };
++
++  /* one text, chunked and audited; null means keep the original whole */
++  const translateText = async (label, field, text, onChunkDone = null) => {
++    const html = hasHtml(text);
++    /* Markdown pictures in an opening keep their exact place and address:
++       masked as placeholders before translation, restored after */
++    const mdImages = [];
++    const masked = html ? text : text.replace(/!\[[^\]]*\]\(https:\/\/[^)\s]+\)/gi,
++      (m) => `⟦MDIMG${mdImages.push(m) - 1}⟧`);
++    const prepared = html ? htmlToStructured(text) : { text: masked, images: [], links: [], colors: [] };
++    const chunks = chunkText(prepared.text);
++    const done = [];
++    for (const [i, chunk] of chunks.entries()) {
++      signal?.throwIfAborted?.();
++      onPhase?.(`Translating ${label.toLowerCase()}${chunks.length > 1 ? ` (${i + 1}/${chunks.length})` : ""}…`);
++      const user = `${context}\nField: ${label} (${field})\nTranslate this text completely, skipping nothing, every point with the same meaning:\n<source>\n${chunk.text}\n</source>`;
++      const out = await askAudited(user, chunk.text);
++      if (!out) { onChunkDone?.(chunks.length - i); return null; }
++      onChunkDone?.(1);
++      done.push(out + chunk.sep);
++    }
++    const joined = done.join("");
++    if (html) return structuredToHtml(joined, prepared);
++    let restored = joined.replace(/⟦MDIMG(\d+)⟧/g, (m, n) => mdImages[Number(n)] ?? m);
++    mdImages.forEach((img, n) => { if (!restored.includes(img)) restored += `\n${img}`; });
++    return restored;
++  };
++
++  /* activation keys: originals kept, Arabic equivalents appended beside
++     them, so an entry fires in Arabic and English alike; none deleted */
++  const translateKeys = async (label, keys) => {
++    const list = (Array.isArray(keys) ? keys : []).filter((k) => typeof k === "string" && k.trim());
++    if (!list.length) return { keys: Array.isArray(keys) ? keys : [], ok: true };
++    const source = list.map((k) => k.trim()).join("\n");
++    const user = `${context}\nField: ${label} (lorebook keys)\nTranslate each activation key on its own line into Arabic, the word or phrase a reader would actually type. Keep the same number of lines in the same order, and return only the translated lines:\n<source>\n${source}\n</source>`;
++    const linesOf = (t) => (t ? t.split("\n").map((l) => l.trim()).filter(Boolean) : []);
++    let text = await askOnce(TRANSLATE_SYSTEM, user);
++    let lines = linesOf(text);
++    let bad = lines.length !== list.length
++      || auditTranslation(source, text || "", glossary).some((v) => v.includes("untranslated English"));
++    if (bad && !timedOut()) {
++      if (retryDelayMs) await sleep(retryDelayMs);
++      signal?.throwIfAborted?.();
++      text = await askOnce(TRANSLATE_SYSTEM_SIMPLE,
++        `${user}\n\nYour previous attempt broke the line-for-line rule. Translate the keys again, same lines, same order. Return only the translated lines.`);
++      lines = linesOf(text);
++      bad = lines.length !== list.length
++        || auditTranslation(source, text || "", glossary).some((v) => v.includes("untranslated English"));
++    }
++    if (bad) return { keys, ok: false };
++    successes += 1;
++    const merged = [...keys];
++    for (const line of lines) {
++      if (!merged.some((k) => String(k).trim().toLowerCase() === line.toLowerCase())) merged.push(line);
++    }
++    return { keys: merged, ok: true };
++  };
++  return {
++    identity, glossary, context, askOnce, askField, translateText, translateKeys, timedOut,
++    bump: () => { successes += 1; },
++  };
++}
++
++/* `ask(system, user)` is a plain-text transport (completeText): it resolves
++   to the reply text or { text }. Returns { card, untranslated: [fieldKeys] }. */
++export async function translateCard({ kind, current, instruction = "", additionField = null, part = null, concurrency = 1, ask, onPhase, onProgress, signal, retryDelayMs = 1500 }) {
++  const schema = AI_SCHEMAS[kind];
++  if (!schema) throw new Error("Unknown card kind.");
++  const scope = part && fieldOf(schema, part) ? part : null;
++  const card = fullCard(kind, JSON.parse(JSON.stringify(current || {})));
++  /* the lorebook is NOT translated with the card: each entry is translated
++     alone, from its own button inside the lorebook editor */
++  const untranslated = [];
++  const mark = (key) => { if (!untranslated.includes(key)) untranslated.push(key); };
++
++  /* Janitor housekeeping before anything is sent: placeholder greetings
++     out, and a long descriptive title demoted to tagline when the card
++     states a real name plainly. A single-part scope touches only its
++     field, so housekeeping stays inside that scope too. */
++  if (Array.isArray(card.greetings) && (!scope || scope === "greetings")) {
++    card.greetings = card.greetings.filter((g) => !isFakeGreeting(typeof g === "string" ? g : g?.text));
++  }
++  const real = kind === "characters" && (!scope || scope === "name" || scope === "tagline")
++    ? realNameOf({ ...card, personality: typeof card.personality === "string" ? card.personality : JSON.stringify(card.personality || "") }) : null;
++  if (real) {
++    if (!String(card.tagline || "").trim()) card.tagline = real.tagline;
++    card.name = real.name;
++  }
++
++  /* identical texts are one job with several homes */
++  const groups = new Map();
++  for (const unit of translateUnits(schema, card, scope)) {
++    if (!groups.has(unit.text)) groups.set(unit.text, { ...unit, sets: [unit.set], fields: [unit.field] });
++    else {
++      const g = groups.get(unit.text);
++      g.sets.push(unit.set);
++      if (!g.fields.includes(unit.field)) g.fields.push(unit.field);
++    }
++  }
++  const tags = Array.isArray(card.tags) ? card.tags : [];
++  const tagIndexes = (!scope || scope === "tags")
++    ? tags.map((t, i) => [t, i]).filter(([t]) => typeof t === "string" && t.trim()) : [];
++  const note = instruction.trim();
++  const wantAddition = !!(note && additionField && fieldOf(schema, additionField) && typeof card[additionField] === "string");
++
++  /* honest progress: every planned request (glossary, each chunk, tags,
++     addition) is one unit, counted when it finishes — never a percent
++     guessed from one reply's length, which sat at 5% for minutes */
++  const scopedNames = scope
++    ? { name: card.name, [scope]: card[scope] } : card;
++  const total = (properNamesOf(scopedNames).length ? 1 : 0)
++    + [...groups.values()].reduce((n, g) => n + translationChunks(g.text), 0)
++    + (tagIndexes.length ? 1 : 0) + (wantAddition ? 1 : 0);
++  let doneUnits = 0;
++  const unitDone = (n = 1) => {
++    doneUnits = Math.min(total, doneUnits + n);
++    if (total) onProgress?.(Math.round(doneUnits / total * 100), doneUnits, total);
++  };
++  onProgress?.(0, 0, total);
++
++  const translator = await makeTranslator(card, ask, {
++    onPhase, signal, retryDelayMs, namesCard: scopedNames, onUnitDone: unitDone,
++  });
++  const { identity, glossary, context, askOnce, askField, translateText } = translator;
++
++  const jobs = [...groups.values()].map((group) => async () => {
++    const result = await translateText(group.label, group.field, group.text, unitDone);
++    if (result === null) {
++      /* the original stays whole in every home; nothing half-translated */
++      group.fields.forEach(mark);
++      return;
++    }
++    for (const set of group.sets) set(result);
++  });
++
++  /* tags: one combined request, line for line, emoji and order kept, with
++     the character's gender stated so adjectives agree */
++  if (tagIndexes.length) jobs.push(async () => {
++    signal?.throwIfAborted?.();
++    onPhase?.("Translating tags…");
++    const source = tagIndexes.map(([t]) => t.trim()).join("\n");
++    const genderRule = identity.gender === "female"
++      ? "The character is female: every tag describing her must use feminine Arabic forms, never masculine."
++      : identity.gender === "male"
++        ? "The character is male: every tag describing him must use masculine Arabic forms, never feminine."
++        : "Match each tag's gender to the character as the identity context states.";
++    const user = `${context}\nField: Tags (tags)\nTranslate each tag on its own line into Arabic. ${genderRule} Keep any emoji at the start of a line, keep the same number of lines in the same order, and return only the translated lines:\n<source>\n${source}\n</source>`;
++    const tagLines = (text) => (text ? text.split("\n").map((l) => l.trim()).filter(Boolean) : []);
++    let text = await askOnce(TRANSLATE_SYSTEM, user);
++    let lines = tagLines(text);
++    let violations = lines.length !== tagIndexes.length
++      ? [`tag lines changed (${tagIndexes.length} in the source, ${lines.length} in yours)`]
++      : auditTranslation(source, text, glossary).filter((v) => v.includes("untranslated English"));
++    if (violations.length && !translator.timedOut()) {
++      if (retryDelayMs) await sleep(retryDelayMs);
++      signal?.throwIfAborted?.();
++      text = await askOnce(TRANSLATE_SYSTEM_SIMPLE,
++        `${user}\n\nYour previous attempt broke these rules: ${violations.join("; ")}. Translate the tags again, same lines, same order, emoji kept, gender agreement as stated. Return only the translated lines.`);
++      lines = tagLines(text);
++      violations = lines.length !== tagIndexes.length ? ["lines"] : auditTranslation(source, text, glossary).filter((v) => v.includes("untranslated English"));
++    }
++    unitDone(1);
++    if (!violations.length && lines.length === tagIndexes.length) {
++      translator.bump();
++      tagIndexes.forEach(([, i], n) => { card.tags[i] = lines[n]; });
++    } else mark("tags"); /* originals kept, reported */
++  });
++
++  /* remote endpoints take a few fields at once; a local bridge (AIS,
++     2–3 requests a minute) is fed one at a time by the caller passing
++     concurrency 1. Chunks inside one field stay in order. */
++  const limit = Math.max(1, Math.min(4, concurrency || 1));
++  let next = 0;
++  const worker = async () => {
++    while (next < jobs.length) {
++      signal?.throwIfAborted?.();
++      await jobs[next++]();
++    }
++  };
++  await Promise.all(Array.from({ length: Math.min(limit, jobs.length) }, worker));
++
++  if (wantAddition) {
++    signal?.throwIfAborted?.();
++    const field = fieldOf(schema, additionField);
++    onPhase?.(`Adding to ${field.label.toLowerCase()}…`);
++    const existing = card[additionField] || "";
++    const existingText = hasHtml(existing) ? htmlToStructured(existing).text : existing;
++    const user = [
++      context,
++      `Field: ${field.label} (${field.key})`,
++      existingText.trim() ? `The field's current text (already translated; do not repeat it):\n<current>\n${existingText}\n</current>` : "The field is currently empty.",
++      `The user's addition, to apply inside this field only:\n<addition_request>\n${clean(note)}\n</addition_request>`,
++    ].join("\n\n");
++    const addition = await askField(ADDITION_SYSTEM, user, `Write this addition in Arabic, only the new text:\n${clean(note)}`);
++    unitDone(1);
++    if (!addition) mark(additionField);
++    else card[additionField] = existing.trim() ? `${existing.replace(/\s+$/, "")}\n\n${addition}` : addition;
++  }
++
++  return { card, untranslated, part: scope };
++}
++
++/* One lorebook entry, translated alone from its button in the lorebook
++   editor — never with the card, and there is no whole-book translation.
++   Title and content under the serious rules with the card's identity and
++   name glossary; activation keys keep their originals and gain Arabic
++   equivalents; numeric/boolean settings are never touched. A failed part
++   keeps its original and is named in `failed`. */
++export async function translateLoreEntry({ entry, card: cardContext = {}, ask, onPhase, signal, retryDelayMs = 1500 }) {
++  const out = JSON.parse(JSON.stringify(entry || {}));
++  const title = String(out.comment || out.name || out.title || "").trim();
++  const label = title || "lorebook entry";
++  const contextCard = {
++    ...cardContext,
++    scenario: [cardContext.scenario, title, out.content].filter(Boolean).join("\n"),
++  };
++  const translator = await makeTranslator(contextCard, ask, { onPhase, signal, retryDelayMs });
++  const failed = [];
++  if (title) {
++    const text = await translator.translateText(`Lorebook entry: ${label}`, "lorebook", title);
++    if (text === null) failed.push("title"); else out.comment = text;
++  }
++  if (typeof out.content === "string" && out.content.trim()) {
++    const text = await translator.translateText(`Lorebook entry: ${label}`, "lorebook", out.content);
++    if (text === null) failed.push("content"); else out.content = text;
++  }
++  for (const keyField of ["keys", "secondaryKeys"]) {
++    if (!Array.isArray(out[keyField]) || !out[keyField].length) continue;
++    signal?.throwIfAborted?.();
++    onPhase?.(`Translating lorebook keys: ${label}…`);
++    const res = await translator.translateKeys(`Lorebook entry: ${label}`, out[keyField]);
++    if (!res.ok) failed.push(keyField === "keys" ? "keywords" : "second keywords");
++    else out[keyField] = res.keys;
++  }
++  return { entry: out, failed };
++}
++
+ /* ---------- jobs ---------- */
+ 
+ /* A studio job belongs to one kind and one item: owner.itemId is the card
+@@ -311,6 +914,9 @@ export const cardJobOf = (j, kind, itemId) => j.owner?.cardKind === kind && (j.o
+ /* A finished job's result as form values: { part, values }. Results from
+    writeCard are tagged; anything else (an older job) is read as a card. */
+ export function resultFill(kind, result) {
++  if (result?.studio && result.translated && result.part && result.card) {
++    return { part: result.part, values: { [result.part]: result.card[result.part] } };
++  }
+   if (result?.studio && result.part) return { part: result.part, values: { [result.part]: result.value } };
+   const card = result?.studio ? result.card : coerceCard(kind, result).card;
+   return { part: null, values: kind === "characters" ? card : fullCard(kind, card) };
+diff --git a/src/lib/cards.js b/src/lib/cards.js
+index 210ce2d..32734d1 100644
+--- a/src/lib/cards.js
++++ b/src/lib/cards.js
+@@ -1,4 +1,5 @@
+ import { DEFAULT_THEME, greetingsOf } from "./data.js";
++import { isFakeGreeting, realNameOf } from "./janitor.js";
+ import { docsRoot } from "./platform.js";
+ import { readImage, uid } from "./util.js";
+ import { isVideo, videoStill } from "./video.js";
+@@ -200,16 +201,20 @@ function lorebookOf(f) {
+ export function characterFromCard(fields, avatar, source, background) {
+   const f = fields;
+   const lorebook = lorebookOf(f);
++  /* Janitor housekeeping: placeholder greetings ("None", ".") are not
++     openings, and a long descriptive title becomes the tagline when the
++     card states a real name plainly */
++  const real = realNameOf(f);
+   const greetings = [f.first_mes, ...f.alternate_greetings]
+     .map((t) => macros(t).trim())
+-    .filter(Boolean)
++    .filter((t) => t && !isFakeGreeting(t))
+     .map((text, i) => ({ id: uid(), label: f.greetingLabels?.[i] ?? (i === 0 ? "" : `Alternate ${i}`), text }));
+   return {
+     id: uid(),
+-    name: f.name.trim() || "Imported character",
++    name: real?.name || f.name.trim() || "Imported character",
+     description: macros(f.description).trim(),
+     scenario: macros(f.scenario).trim(),
+-    ...(f.tagline ? { tagline: f.tagline } : {}),
++    ...(f.tagline || real ? { tagline: f.tagline || real.tagline } : {}),
+     ...(f.characterVersion ? { characterVersion: f.characterVersion } : {}),
+     personality: macros(f.personality).trim(),
+     greetings,
+diff --git a/src/lib/html.js b/src/lib/html.js
+index 802330b..34b9941 100644
+--- a/src/lib/html.js
++++ b/src/lib/html.js
+@@ -220,3 +220,59 @@ function rulesId(rules) {
+   if (!id) ruleIds.set(rules, (id = nextRulesId++));
+   return id;
+ }
++
++/* A Janitor card's description as it was designed: images, colours,
++   links and headings kept, scripts and handlers stripped. Unlike a
++   chat bubble this is the card author's own showcase, so https images
++   and links are allowed; inline styles are cleaned to safe
++   declarations (colours, alignment, sizes) and nothing can load or
++   run beyond an image. Returns null where DOMPurify cannot run. */
++let cardPurify = null;
++export function cardPreviewHtml(text) {
++  if (!cardPurify) {
++    cardPurify = DOMPurify(typeof window !== "undefined" ? window : undefined);
++    cardPurify.addHook?.("afterSanitizeAttributes", (node) => {
++      if (node.hasAttribute?.("style")) {
++        const v = cleanDeclarations(noComments(node.getAttribute("style") || ""));
++        if (v) node.setAttribute("style", v); else node.removeAttribute("style");
++      }
++      if (node.tagName === "A") {
++        node.setAttribute("target", "_blank");
++        node.setAttribute("rel", "noopener noreferrer");
++      }
++      if (node.tagName === "IMG") {
++        if (!/^https:\/\//i.test(node.getAttribute("src") || "")) { node.remove(); return; }
++        node.setAttribute("loading", "lazy");
++        node.setAttribute("style", "max-width:100%;height:auto;max-height:60dvh;object-fit:contain;border-radius:12px");
++      }
++    });
++  }
++  if (!cardPurify.isSupported) return null;
++  return cardPurify.sanitize(String(text || ""), {
++    ALLOWED_TAGS: ["p", "div", "span", "strong", "b", "em", "i", "u", "s", "br", "hr",
++      "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "blockquote", "a", "img", "small", "sub", "sup"],
++    ALLOWED_ATTR: ["style", "href", "src", "alt", "title"],
++    ALLOWED_URI_REGEXP: /^https:\/\//i,
++    FORCE_BODY: true,
++  });
++}
++
++/* An opening message's pictures: card authors put <img> tags and Markdown
++   images in greetings, and neither showed — plain bubbles printed the
++   markup and the display-script sanitiser forbids img. An opening is the
++   card author's own showcase like the description, so https images are
++   shown, sanitised the same way (no scripts, no handlers, https only),
++   sized to the bubble so scrolling is not broken. */
++export const hasGreetingImage = (text) =>
++  /<img\b[^>]*\bsrc\s*=\s*["']https:\/\//i.test(String(text || ""))
++  || /!\[[^\]]*\]\(https:\/\/[^)\s]+\)/i.test(String(text || ""));
++export function greetingHtml(text) {
++  const withImgs = String(text || "").replace(
++    /!\[([^\]]*)\]\((https:\/\/[^)\s]+)\)/gi,
++    (m, alt, src) => `<img src="${src}" alt="${alt.replace(/"/g, "")}">`);
++  const styled = withImgs
++    .split(/(<[^>]*>)/)
++    .map((part, i) => (i % 2 ? part : asterisks(part)))
++    .join("");
++  return cardPreviewHtml(styled);
++}
+diff --git a/src/lib/janitor.js b/src/lib/janitor.js
+new file mode 100644
+index 0000000..1f0c4d8
+--- /dev/null
++++ b/src/lib/janitor.js
+@@ -0,0 +1,154 @@
++/* JanitorAI card support (Nova Fix).
++   Janitor cards arrive with HTML descriptions (coloured spans, images,
++   links), fields duplicated verbatim (description = creator notes,
++   personality = system prompt), a long descriptive title instead of a
++   name, and placeholder alternate greetings ("None", "."). This module
++   detects that shape, turns the HTML into structured plain text the
++   model can translate without a JSON contract breaking around it, and
++   rebuilds clean formatted HTML afterwards. Images and links never
++   reach the model: they travel as placeholders and are restored in
++   position. */
++
++export const hasHtml = (t) => typeof t === "string" && /<\/?(p|div|span|strong|b|em|i|br|img|a|h[1-6]|ul|ol|li|font)\b[^>]*>/i.test(t);
++
++export const isFakeGreeting = (t) => {
++  const s = String(t || "").trim().toLowerCase();
++  return !s || s === "none" || s === "null" || s === "n/a" || /^[.\-–—*_]+$/.test(s);
++};
++
++const longTitle = (name) => {
++  const s = String(name || "").trim();
++  return s.length > 28 || s.split(/\s+/).filter(Boolean).length > 4;
++};
++
++/* A real name stated plainly in the card, never invented: a
++   "Character: Jenny Slop" line, a "<Jenny's Persona>" banner, or the
++   name standing alone under a cast heading. */
++export function realNameOf(card) {
++  const name = String(card?.name || "").trim();
++  if (!longTitle(name)) return null;
++  const hay = [card?.personality, card?.systemPrompt, card?.system_prompt, card?.description, card?.creatorNotes, card?.creator_notes]
++    .filter((v) => typeof v === "string").join("\n");
++  const clean = hay.replace(/<[^>]+>/g, "\n");
++  const patterns = [
++    /(?:^|\n)\s*>?\s*Character:\s*([A-Z][\p{L}'’.-]+(?:\s+[A-Z][\p{L}'’.-]+){0,3})\s*(?:\n|$)/u,
++    /<\s*([A-Z][\p{L}'’.-]+(?:\s+[A-Z][\p{L}'’.-]+){0,3})['’]s Persona\s*>/u,
++    /Meet the [^\n]*Cast[^\n]*\n+\s*([A-Z][\p{L}'’.-]+(?:\s+[A-Z][\p{L}'’.-]+){0,3})\s*\n/u,
++  ];
++  for (const re of patterns) {
++    const m = clean.match(re);
++    if (m && m[1].trim().length >= 2 && !longTitle(m[1])) return { name: m[1].trim(), tagline: name };
++  }
++  return null;
++}
++
++/* card in Nova's shape (description/creatorNotes/personality/systemPrompt,
++   greetings list) or raw V2 fields; both are recognised */
++export function isJanitorCard(card) {
++  if (!card || typeof card !== "object") return false;
++  const desc = card.description || "";
++  const notes = card.creatorNotes ?? card.creator_notes ?? "";
++  const pers = card.personality || "";
++  const sys = card.systemPrompt ?? card.system_prompt ?? "";
++  const greetings = Array.isArray(card.greetings)
++    ? card.greetings.map((g) => (typeof g === "string" ? g : g?.text))
++    : [card.first_mes, ...(card.alternate_greetings || [])];
++  return Boolean(
++    hasHtml(desc) || hasHtml(notes)
++    || (desc.trim() && desc === notes)
++    || (pers.trim() && pers === sys)
++    || greetings.some((g) => typeof g === "string" && g.trim() && isFakeGreeting(g))
++    || realNameOf(card),
++  );
++}
++
++const decodeEntities = (s) => String(s)
++  .replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&").replace(/&lt;/gi, "<")
++  .replace(/&gt;/gi, ">").replace(/&quot;/gi, '"').replace(/&#0?39;|&apos;/gi, "'");
++
++/* HTML -> structured plain text. Headings become "## ", bold **…**,
++   italic *…*, list items "- ", paragraphs stay apart. Images, links and
++   coloured spans become placeholders (⟦IMG0⟧, ⟦LINK0⟧text⟦/LINK0⟧,
++   ⟦COLOR0⟧text⟦/COLOR0⟧) so no URL ever reaches the model. */
++export function htmlToStructured(html) {
++  const images = [];
++  const links = [];
++  const colors = [];
++  let s = String(html || "");
++  s = s.replace(/<img\b[^>]*>/gi, (tag) => {
++    const src = tag.match(/src\s*=\s*["']([^"']+)["']/i)?.[1] || "";
++    const alt = tag.match(/alt\s*=\s*["']([^"']*)["']/i)?.[1] || "";
++    images.push({ src, alt });
++    return `\n\n⟦IMG${images.length - 1}⟧\n\n`;
++  });
++  s = s.replace(/<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (m, href, inner) => {
++    links.push(href);
++    return `⟦LINK${links.length - 1}⟧${inner}⟦/LINK${links.length - 1}⟧`;
++  });
++  s = s.replace(/<span\b[^>]*style\s*=\s*["'][^"']*color\s*:\s*([^;"']+)[^"']*["'][^>]*>([\s\S]*?)<\/span>/gi, (m, color, inner) => {
++    colors.push(color.trim());
++    return `⟦COLOR${colors.length - 1}⟧${inner}⟦/COLOR${colors.length - 1}⟧`;
++  });
++  s = s.replace(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/gi, (m, n, inner) => `\n\n${"#".repeat(Math.min(3, +n))} ${inner.trim()}\n\n`);
++  s = s.replace(/<(strong|b)\b[^>]*>([\s\S]*?)<\/\1>/gi, "**$2**");
++  s = s.replace(/<(em|i)\b[^>]*>([\s\S]*?)<\/\1>/gi, "*$2*");
++  s = s.replace(/<li\b[^>]*>/gi, "\n- ").replace(/<\/li>/gi, "");
++  s = s.replace(/<br\s*\/?>/gi, "\n");
++  s = s.replace(/<\/(p|div|section|blockquote|ul|ol)>/gi, "\n\n");
++  s = s.replace(/<[^>]+>/g, "");
++  s = decodeEntities(s);
++  s = s.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
++  return { text: s, images, links, colors };
++}
++
++const escapeHtml = (s) => String(s)
++  .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
++
++/* Structured plain text (translated) -> clean formatted HTML. Placeholders
++   the model dropped are re-appended so an image is never lost. */
++export function structuredToHtml(text, assets = {}) {
++  const { images = [], links = [], colors = [] } = assets;
++  let s = escapeHtml(String(text || ""));
++  s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
++  s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
++  const usedImages = new Set();
++  s = s.replace(/⟦IMG(\d+)⟧/g, (m, i) => {
++    const img = images[+i];
++    if (!img) return "";
++    usedImages.add(+i);
++    return `<img src="${escapeHtml(img.src)}"${img.alt ? ` alt="${escapeHtml(img.alt)}"` : ""}>`;
++  });
++  s = s.replace(/⟦LINK(\d+)⟧([\s\S]*?)⟦\/LINK\1⟧/g, (m, i, inner) =>
++    links[+i] ? `<a href="${escapeHtml(links[+i])}" target="_blank" rel="noopener noreferrer">${inner}</a>` : inner);
++  s = s.replace(/⟦COLOR(\d+)⟧([\s\S]*?)⟦\/COLOR\1⟧/g, (m, i, inner) =>
++    colors[+i] ? `<span style="color: ${escapeHtml(colors[+i])};">${inner}</span>` : inner);
++  s = s.replace(/⟦\/?(?:IMG|LINK|COLOR)\d+⟧/g, "");
++  const blocks = s.split(/\n{2,}/).map((b) => b.trim()).filter(Boolean).map((b) => {
++    const h = b.match(/^(#{1,3})\s+([\s\S]+)$/);
++    if (h) return `<h${h[1].length + 1}>${h[2].replace(/\n/g, "<br>")}</h${h[1].length + 1}>`;
++    if (/^<img\b[^>]*>$/.test(b)) return `<p style="text-align: center;">${b}</p>`;
++    return `<p>${b.replace(/\n/g, "<br>")}</p>`;
++  });
++  images.forEach((img, i) => {
++    if (!usedImages.has(i) && img.src) blocks.push(`<p style="text-align: center;"><img src="${escapeHtml(img.src)}"${img.alt ? ` alt="${escapeHtml(img.alt)}"` : ""}></p>`);
++  });
++  return blocks.join("\n");
++}
++
++/* A model refusal, not a translation: short, apologetic, no card text. */
++export function isRefusal(text) {
++  const s = String(text || "").trim();
++  if (!s || s.length > 600) return false;
++  return /\b(i (?:can(?:not|'t)|won't|am unable to|must decline)|i'?m sorry|as an ai|against (?:my|the) (?:policy|guidelines)|content policy)\b/i.test(s)
++    || /لا أستطيع|لا يمكنني|أعتذر،? لا|غير قادر على/.test(s);
++}
++
++/* What the model reads: structured text with placeholders removed, so a
++   Janitor design never reaches the prompt as raw HTML or image URLs. */
++export function modelText(text) {
++  if (!hasHtml(text)) return text || "";
++  return htmlToStructured(text).text
++    .replace(/⟦IMG\d+⟧/g, "")
++    .replace(/⟦\/?(?:LINK|COLOR)\d+⟧/g, "")
++    .replace(/\n{3,}/g, "\n\n").trim();
++}
+diff --git a/src/lib/prompt.js b/src/lib/prompt.js
+index 29e8959..1526a30 100644
+--- a/src/lib/prompt.js
++++ b/src/lib/prompt.js
+@@ -1,3 +1,4 @@
++import { modelText } from "./janitor.js";
+ import { activeModel, endpointFor, prefillMode } from "./api.js";
+ import { localServerOf } from "./localServer.js";
+ import { buildStMessages } from "./stPrompt.js";
+@@ -271,7 +272,9 @@ export function buildApiMessages({
+      and the chat's variables in `vars`, which is changed in place and is
+      the caller's to save. Everything is filled in the order it is sent, so
+      a block reads what the blocks above it set. */
+-  const card = universe ? { description: universe.story, scenario: universe.rules } : character || {};
++  const rawCard = universe ? { description: universe.story, scenario: universe.rules } : character || {};
++  /* Janitor HTML is display design; the model reads cleaned text only */
++  const card = { ...rawCard, description: modelText(rawCard.description), personality: modelText(rawCard.personality) };
+   const lastOf = (role) => [...(history || [])].reverse().find((m) => !role || m.role === role)?.content || "";
+   /* what {{description}}, {{lastUserMessage}} … read (macros.js FIELD) */
+   const fields = {
+@@ -328,8 +331,8 @@ export function buildApiMessages({
+   /* one card in full, for a cast of several (an ensemble, or your own
+      characters joined to a universe through Nova Scope) */
+   const cardBlock = (c) =>
+-    `\n\n[Character: ${c.name}]\n${fill(c.description, c.name) || c.name}` +
+-    (c.personality ? `\n\n[${c.name}'s personality]\n${fill(c.personality, c.name)}` : "") +
++    `\n\n[Character: ${c.name}]\n${fill(modelText(c.description), c.name) || c.name}` +
++    (c.personality ? `\n\n[${c.name}'s personality]\n${fill(modelText(c.personality), c.name)}` : "") +
+     (c.scenario ? `\n\n[${c.name}'s scenario]\n${fill(c.scenario, c.name)}` : "") +
+     examples(c, `${c.name}'s example dialogue`) +
+     instructions(c, `${c.name}: instructions from the card's author`);
+@@ -343,7 +346,7 @@ export function buildApiMessages({
+       sys += `\n\n[Locations]\n` + universe.locations.map((l) => `- ${fill(l.name)}${l.description ? `: ${fill(l.description)}` : ""}`).join("\n");
+     if (universe.characters?.length)
+       sys += `\n\n[Characters]\n` + universe.characters.map((c) =>
+-        `- ${fill(c.name, c.name)}${c.description ? `: ${fill(c.description, c.name)}` : ""}${c.personality ? ` (personality: ${fill(c.personality, c.name)})` : ""}${Object.entries(c).filter(([key, value]) => !["id", "name", "avatar", "description", "personality"].includes(key) && typeof value === "string" && value).map(([key, value]) => `\n  [${key}] ${fill(value, c.name)}`).join("")}`
++        `- ${fill(c.name, c.name)}${c.description ? `: ${fill(modelText(c.description), c.name)}` : ""}${c.personality ? ` (personality: ${fill(modelText(c.personality), c.name)})` : ""}${Object.entries(c).filter(([key, value]) => !["id", "name", "avatar", "description", "personality"].includes(key) && typeof value === "string" && value).map(([key, value]) => `\n  [${key}] ${fill(value, c.name)}`).join("")}`
+       ).join("\n");
+     /* your own characters in its Nova Scope cast, sent whole (scope.js ensembleOf) */
+     for (const c of Array.isArray(ensemble) ? ensemble.filter(Boolean) : []) sys += cardBlock(c);
+@@ -373,7 +376,7 @@ export function buildApiMessages({
+     sys = `You are ${character.name} in ${frame} with ${userName}. Always stay in character and never break the fourth wall.`;
+     /* filled like everything else, since imported cards write {{char}} and
+        {{user}} all through their descriptions */
+-    if (character.description) sys += `\n\n[Character]\n${fill(character.description)}`;
++    if (character.description) sys += `\n\n[Character]\n${fill(modelText(character.description))}`;
+     if (character.personality) sys += `\n\n[Personality]\n${fill(character.personality)}`;
+     if (character.scenario) sys += `\n\n[Scenario]\n${fill(character.scenario)}`;
+     sys += examples(character, "Example dialogue");
+@@ -445,10 +448,10 @@ export function buildApiMessages({
+       worldInfoAfter: wiText(wiAt.after),
+       personaDescription: headed(`About ${userName}`, persona?.description ? fill(String(persona.description)).trim() : ""),
+       charDescription: universe ? baseSys : cast.map((c) => {
+-        const t = named(c, [fill(c.description, c.name), withSystem ? ownText(c, c.systemPrompt) : ""].filter(Boolean).join("\n\n"));
++        const t = named(c, [fill(modelText(c.description), c.name), withSystem ? ownText(c, c.systemPrompt) : ""].filter(Boolean).join("\n\n"));
+         return cast.length > 1 ? t : headed(c.name, t);
+       }).filter(Boolean).join("\n\n"),
+-      charPersonality: headed("Personality", cast.map((c) => named(c, fmt(opt.personality_format, fill(c.personality, c.name), c))).filter(Boolean).join("\n\n")),
++      charPersonality: headed("Personality", cast.map((c) => named(c, fmt(opt.personality_format, fill(modelText(c.personality), c.name), c))).filter(Boolean).join("\n\n")),
+       scenario: headed("Scenario", cast.map((c) => named(c, fmt(opt.scenario_format, fill(c.scenario, c.name), c))).filter(Boolean).join("\n\n")),
+       dialogueExamples: [...wiAt.emTop, ...examplesOf, ...wiAt.emBottom].join("\n<START>\n"),
+       cardPost: homeless("jailbreak") && mode !== "impersonate" ? cast.map((c) => named(c, ownText(c, c.postHistoryInstructions))).filter(Boolean).join("\n\n") : "",
+@@ -537,11 +540,11 @@ export function buildApiMessages({
+       worldInfoAfter: "",
+       personaDescription: persona?.description ? fill(String(persona.description)).trim() : "",
+       charDescription: universe ? baseSys : per((c) => {
+-        const d = fill(c.description, c.name);
++        const d = fill(modelText(c.description), c.name);
+         const ins = useCard && cardText(c.systemPrompt) ? `\n\n${fill(cardText(c.systemPrompt), c.name)}` : "";
+         return d || ins ? named(c, `${d}${ins}`.trim()) : "";
+       }).join("\n\n"),
+-      charPersonality: per((c) => (c.personality ? named(c, fmt("personality", fill(c.personality, c.name), fill(c.personality, c.name), c)) : "")).join("\n\n"),
++      charPersonality: per((c) => (c.personality ? named(c, fmt("personality", fill(modelText(c.personality), c.name), fill(modelText(c.personality), c.name), c)) : "")).join("\n\n"),
+       scenario: per((c) => (typeof c.scenario === "string" && c.scenario.trim() ? named(c, fmt("scenario", fill(c.scenario, c.name), fill(c.scenario, c.name), c)) : "")).join("\n\n"),
+       dialogueExamples: per((c) => (c.exampleDialogs ? fill(c.exampleDialogs, c.name) : "")).join("\n\n"),
+     };
+diff --git a/src/lib/providerTransport.js b/src/lib/providerTransport.js
+index 54a38b3..9b51437 100644
+--- a/src/lib/providerTransport.js
++++ b/src/lib/providerTransport.js
+@@ -17,7 +17,144 @@ export function checkProviderUrl(address) {
+   }
+ }
+ 
+-export async function providerFetch(url, options) {
++/* ---------- native transport for remote providers (corsfix) ----------
++
++   A remote service that sends no Access-Control-Allow-Origin on its actual
++   response is blocked by the Android WebView even when its CORS preflight
++   succeeds, so a working custom endpoint fails exactly like a dropped
++   connection. On a native platform every remote HTTPS provider request
++   therefore goes native first, where cross-origin rules do not apply:
++   through Nova's own NovaHttp plugin, which streams the reply and can be
++   stopped, or Capacitor's native HTTP, which hands the body back whole.
++   LAN and .ts.net addresses and Nova Bridge (port 5005) stay on fetch,
++   as before; loopback HTTP providers on other ports go native too. There is deliberately no fetch-then-native fallback: a POST that
++   reached the provider must never be sent twice. In a plain browser there
++   is no native plugin and everything is an ordinary fetch. */
++/* Nova Bridge lives on port 5005 and its pairing/health flow stays on
++   fetch exactly as upstream; every other loopback HTTP provider (for
++   example a local AIS Companion server on 127.0.0.1:41892) goes native,
++   because the WebView can block it as mixed content / CORS. */
++const BRIDGE_PORT = "5005";
++
++export function loopbackHost(host) {
++  return host === "localhost" || host === "[::1]" || /^127\.\d+\.\d+\.\d+$/.test(host);
++}
++
++export function needsNative(url) {
++  let u;
++  try { u = new URL(url); } catch { return false; }
++  if (u.protocol === "https:") return !localHost(u.hostname);
++  if (u.protocol === "http:") return loopbackHost(u.hostname) && u.port !== BRIDGE_PORT;
++  return false;
++}
++
++export function nativeAvailable() {
++  return !!nativePlugins();
++}
++
++function nativePlugins() {
++  const cap = globalThis.window?.Capacitor;
++  return cap?.isNativePlatform?.() ? cap.Plugins || null : null;
++}
++
++const abortError = () => new DOMException("Aborted", "AbortError");
++const NULL_BODY = new Set([101, 204, 205, 304]);
++let streamIds = 0;
++
++/* A real streamed Response from NovaHttpPlugin. The plugin resolves once the
++   status and headers are in, then sends the body as "chunk" events (whole
++   lines, newlines kept) and finishes with "end" or "error". */
++async function nativeStream(plugin, url, init) {
++  const { signal } = init;
++  if (signal?.aborted) throw abortError();
++  const id = `${Date.now().toString(36)}-${++streamIds}`;
++  const encoder = new TextEncoder();
++  const cancel = () => Promise.resolve(plugin.cancel({ id })).catch(() => {});
++  let controller;
++  let finished = false;
++  let rejectHead;
++  const headAborted = new Promise((_, reject) => { rejectHead = reject; });
++  headAborted.catch(() => {});
++  const body = new ReadableStream({
++    start(c) { controller = c; },
++    cancel() { if (!finished) { cancel(); finish(); } },
++  });
++  function finish(last) {
++    if (finished) return;
++    finished = true;
++    signal?.removeEventListener("abort", onAbort);
++    for (const l of listeners) Promise.resolve(l).then((h) => h?.remove?.()).catch(() => {});
++    try { last?.(); } catch {}
++  }
++  const onAbort = () => {
++    cancel();
++    rejectHead(abortError());
++    finish(() => controller.error(abortError()));
++  };
++  const listeners = [
++    plugin.addListener("chunk", (e) => { if (e?.id === id && !finished) controller.enqueue(encoder.encode(e.text ?? "")); }),
++    plugin.addListener("end", (e) => { if (e?.id === id) finish(() => controller.close()); }),
++    plugin.addListener("error", (e) => {
++      if (e?.id === id) finish(() => controller.error(new TypeError(e.message || "Network request failed")));
++    }),
++  ];
++  await Promise.all(listeners);
++  signal?.addEventListener("abort", onAbort, { once: true });
++  if (signal?.aborted) { onAbort(); throw abortError(); }
++  let head;
++  try {
++    head = await Promise.race([
++      plugin.stream({ id, url, method: init.method || "GET", headers: Object.fromEntries(new Headers(init.headers || {})), body: init.body ?? null }),
++      headAborted,
++    ]);
++  } catch (e) {
++    finish();
++    if (e?.name === "AbortError" || signal?.aborted) throw abortError();
++    throw new TypeError(e?.message || "Network request failed");
++  }
++  const status = Number(head?.status) || 0;
++  return new Response(NULL_BODY.has(status) ? null : body, { status, headers: head?.headers || {} });
++}
++
++/* One native request, or null when this build has no native plugin (plain
++   browser, or a non-string body the plugin cannot carry). */
++export async function nativeFetch(url, init = {}) {
++  const plugins = nativePlugins();
++  if (!plugins) return null;
++  if (plugins.NovaHttp && (init.body == null || typeof init.body === "string")) {
++    return nativeStream(plugins.NovaHttp, url, init);
++  }
++  const http = plugins.CapacitorHttp;
++  if (!http) return null;
++  const { signal } = init;
++  if (signal?.aborted) throw abortError();
++  let data = init.body ?? undefined;
++  if (typeof data === "string" && /json/i.test(new Headers(init.headers || {}).get("content-type") || "")) {
++    try { data = JSON.parse(data); } catch {}
++  }
++  const request = http.request({
++    url,
++    method: init.method || "GET",
++    headers: init.headers || {},
++    data,
++    responseType: "text",
++    disableRedirects: true,
++  });
++  const aborted = new Promise((_, reject) => {
++    signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
++  });
++  const r = await Promise.race([request, aborted]);
++  const body = typeof r.data === "string" ? r.data : JSON.stringify(r.data ?? "");
++  return new Response(body, { status: r.status, headers: r.headers || {} });
++}
++
++export async function providerFetch(url, options = {}) {
+   checkProviderUrl(url);
+-  return fetch(url, { ...options, redirect: "error" });
++  const { native, ...init } = options;
++  /* native: false is for binary replies (TTS audio): NovaHttp pumps text. */
++  if (native !== false && needsNative(url) && nativeAvailable()) {
++    const res = await nativeFetch(url, init);
++    if (res) return res;
++  }
++  return fetch(url, { ...init, redirect: "error" });
+ }
+diff --git a/src/lib/tts.js b/src/lib/tts.js
+index 5db4d95..fa89742 100644
+--- a/src/lib/tts.js
++++ b/src/lib/tts.js
+@@ -247,6 +247,8 @@ export function speak(text, {
+     (async () => {
+       try {
+         const res = await providerFetch(endpoint, {
++          /* binary audio: the native transport pumps text, so stay on fetch */
++          native: false,
+           method: "POST",
+           headers: {
+             "Content-Type": "application/json",
+diff --git a/src/pages/ChubBrowser.jsx b/src/pages/ChubBrowser.jsx
+index 3ac3724..9118d4a 100644
+--- a/src/pages/ChubBrowser.jsx
++++ b/src/pages/ChubBrowser.jsx
+@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
+ import { ArrowLeft, ExternalLink, RefreshCw, Search, Star, User } from "lucide-react";
+ import { Button, EmptyState, Skeleton } from "../components/ui.jsx";
+ import { Media } from "../components/media.jsx";
+-import { morphFrom, withMorph } from "../components/motion/effects.js";
+ import { CHUB_PAGE, chubCreator, chubNotes, chubPicture, chubSearch, isAdultHit } from "../lib/chub.js";
+ import { calculateCardTokens } from "../lib/tokens.js";
+ import { CardGrid, ChubCard } from "./library/Card.jsx";
+@@ -105,8 +104,16 @@ export function ChubBrowser({ data, update, find, setFind, setText, size, blurb,
+ 
+   /* The cards are memoised, so they get one lasting handle to the current callbacks. */
+   const actions = useRef(null);
++  /* Opening a card is a plain state change, no portrait morph: the view
++     transition snapshot of a deeply scrolled list could carry the detail
++     page off the screen. The list's scroll place is kept and restored. */
++  const listScroll = useRef(0);
++  const closeDetail = () => {
++    setDetail(null);
++    requestAnimationFrame(() => window.scrollTo(0, listScroll.current));
++  };
+   actions.current = {
+-    open: (h, el) => { morphFrom(el?.querySelector(".lib-pic")); withMorph(() => { setDetail(h); setImportErr(null); }); },
++    open: (h) => { listScroll.current = window.scrollY; setDetail(h); setImportErr(null); },
+     toggleFav,
+   };
+ 
+@@ -134,7 +141,7 @@ export function ChubBrowser({ data, update, find, setFind, setText, size, blurb,
+       {!showingFavs && <div ref={sentinel} className="h-1" />}
+ 
+       {d && (
+-        <Detail title={d.name} onClose={() => setDetail(null)} pic={<Media src={mine?.avatar || chubPicture(d)} alt={d.name} lazy={false} />}>
++        <Detail title={d.name} onClose={closeDetail} pic={<Media src={mine?.avatar || chubPicture(d)} alt={d.name} lazy={false} />}>
+           {d.tagline && <p className="lib-line whitespace-pre-wrap break-words">{d.tagline}</p>}
+           <div className="lib-actions">
+             {mine
+diff --git a/src/pages/chat/MessageRow.jsx b/src/pages/chat/MessageRow.jsx
+index fe83092..a2766b3 100644
+--- a/src/pages/chat/MessageRow.jsx
++++ b/src/pages/chat/MessageRow.jsx
+@@ -147,7 +147,7 @@ function RowBody({
+   const outcome = !!m.outcome && !editing;
+   const split = !editing && !!segs && (voiced ? segs.length > 1 || !!segs[0]?.name : manyVoices(m.content));
+   const live = (playLive ?? isLast) && !busy;
+-  const body = (content, who) => <StoryText m={content === m.content ? m : { ...m, content }} look={who ? { ...look, display: displayFor(look.display, who) } : look} depth={depth} actions={actions} />;
++  const body = (content, who) => <StoryText m={content === m.content ? m : { ...m, content }} look={who ? { ...look, display: displayFor(look.display, who) } : look} depth={depth} actions={actions} opening={greetCount > 0} />;
+   const extras = (
+     <>
+       {m.images && m.images.length > 0 && <MessageImages images={m.images} onPreview={preview} />}
+diff --git a/src/pages/chat/StoryText.jsx b/src/pages/chat/StoryText.jsx
+index e1fb185..a7f5f26 100644
+--- a/src/pages/chat/StoryText.jsx
++++ b/src/pages/chat/StoryText.jsx
+@@ -21,16 +21,16 @@ import { Drain, GameCard, Head, card, cardStyle, useCountdown } from "./Game.jsx
+    is still arriving (half a tag is held back). `actions` (ChatPage
+    rowActions): openPhone, playPick, playQte, playBuy, playGame,
+    designGame, playStory. */
+-export function StoryText({ m, look, depth, actions, streaming = false }) {
++export function StoryText({ m, look, depth, actions, streaming = false, opening = false }) {
+   const text = String(m.content || "");
+   const display = look?.display;
+-  if (!hasStoryTags(text)) return <RP text={text} display={display} role={m.role} depth={depth} />;
++  if (!hasStoryTags(text)) return <RP text={text} display={display} role={m.role} depth={depth} opening={opening} />;
+ 
+   const out = [];
+   let phoneIdx = 0;
+   const tags = phoneTags(text);
+   storyParts(text, { streaming }).forEach((p, i) => {
+-    if (p.type === "text") { out.push(<RP key={`t${i}`} text={p.text.trim()} display={display} role={m.role} depth={depth} />); return; }
++    if (p.type === "text") { out.push(<RP key={`t${i}`} text={p.text.trim()} display={display} role={m.role} depth={depth} opening={opening} />); return; }
+     if (p.type === "phone") { const t = tags[phoneIdx++]; if (t) out.push(<PhoneTag key={`p${i}`} tag={t} onOpen={() => actions?.openPhone?.(t.kind === "post" ? { app: "murmur" } : { app: "messages" })} />); return; }
+     /* gains and losses are gathered under the turn, person by person (TurnStats) */
+     if (p.type === "popup") out.push(<Popup key={`u${i}`} part={p} />);
+diff --git a/src/pages/library/Profile.jsx b/src/pages/library/Profile.jsx
+index 6ba18b0..761bfb0 100644
+--- a/src/pages/library/Profile.jsx
++++ b/src/pages/library/Profile.jsx
+@@ -16,7 +16,7 @@ import { NoPicture } from "./Card.jsx";
+ export function Detail({ title, pic, onClose, children }) {
+   const wide = useWide();
+   return (
+-    <Modal title={title} onClose={onClose} wide={wide} screen={!wide}>
++    <Modal title={title} onClose={onClose} wide={wide} screen={!wide} portal>
+       <div className="lib-detail">
+         <div className="lib-detail-pic" data-morph-to>{pic}</div>
+         <div className="lib-detail-body">
+diff --git a/src/styles/base.css b/src/styles/base.css
+index 25897a0..8cca73a 100644
+--- a/src/styles/base.css
++++ b/src/styles/base.css
+@@ -107,6 +107,10 @@ html[data-kb="1"] body { padding-bottom: calc(var(--kb, 0px) / var(--nv-ui-scale
+ .nv-html a { text-decoration: underline; }
+ .nv-html table { display: block; max-width: 100%; overflow-x: auto; }
+ .nv-html hr { margin: .5em 0; }
++.nv-card-html { overflow-wrap: anywhere; line-height: 1.55; }
++.nv-card-html img { max-width: 100%; height: auto; border-radius: 12px; }
++.nv-card-html a { text-decoration: underline; }
++.nv-card-html p { margin: .5em 0; }
+ 
+ /* ---------- behaviour ---------- */
+ .nv-reorder { -webkit-touch-callout: none; user-select: none; }
+diff --git a/src/styles/forms.css b/src/styles/forms.css
+index 715088d..dade129 100644
+--- a/src/styles/forms.css
++++ b/src/styles/forms.css
+@@ -110,6 +110,8 @@
+ .nv-lore-find > .nv-set-search { flex: 1; margin: 0; }
+ .nv-lore-rows { position: relative; }
+ .nv-lore-rows > li { position: absolute; left: 0; right: 0; height: 60px; }
++.nv-lore-li { display: flex; align-items: center; gap: 4px; }
++.nv-lore-li .nv-lore-row { flex: 1; min-width: 0; width: auto; }
+ .nv-lore-row { width: 100%; height: 100%; display: flex; align-items: center; gap: 12px; padding: 0 12px; text-align: left; border-radius: var(--nv-r-row); }
+ .nv-lore-row[data-off] .nv-ed-item-text { opacity: .55; }
+ .nv-lore-row[aria-current] { background: var(--nv-s2); box-shadow: var(--nv-rim); }
+diff --git a/src/styles/parts.css b/src/styles/parts.css
+index 765aa49..6230157 100644
+--- a/src/styles/parts.css
++++ b/src/styles/parts.css
+@@ -130,6 +130,10 @@
+ .nv-block-head { display: flex; align-items: center; gap: 10px; }
+ .nv-frost, .nv-panel, .nv-popup { background: var(--nv-pane-base); color: var(--nv-ink); border-radius: var(--nv-r-panel); }
+ .nv-screen { background: var(--nv-bg); }
++/* fixed surfaces under the UI zoom: inset-0 alone is a layout-viewport
++   height, so at any scale but 1 the surface ends above or below the
++   visible screen; the dvh height divided by the scale fills it exactly */
++.nv-screen, .nv-modal-host { height: calc(100dvh / var(--nv-ui-scale, 1)); }
+ /* a sheet or a full screen over a chat takes the app's own fills, not the chat's */
+ .nv-panel, .nv-screen {
+   --nv-control: var(--nv-control-base); --nv-control-edge: var(--nv-control-edge-base); --nv-pane: var(--nv-pane-base); --nv-chat-panel: var(--nv-pane-base);
+diff --git a/tests/additionChips.test.jsx b/tests/additionChips.test.jsx
+new file mode 100644
+index 0000000..508e97c
+--- /dev/null
++++ b/tests/additionChips.test.jsx
+@@ -0,0 +1,93 @@
++// @vitest-environment jsdom
++/* Addition chips (corsfix4): hidden until an addition is actually written,
++   no default field, and translation cannot run until one is chosen. */
++import React, { act } from "react";
++import { createRoot } from "react-dom/client";
++import { afterEach, beforeEach, describe, expect, it } from "vitest";
++import { AiFill } from "../src/components/AiFill.jsx";
++import { newProvider } from "../src/lib/providers.js";
++import { emptyData } from "../src/lib/data.js";
++
++globalThis.IS_REACT_ACT_ENVIRONMENT = true;
++let host, root;
++beforeEach(() => { host = document.body.appendChild(document.createElement("div")); root = createRoot(host); });
++afterEach(() => { act(() => root.unmount()); host.remove(); document.body.innerHTML = ""; });
++
++const current = {
++  name: "Jenny", tagline: "", description: "Desc", personality: "", scenario: "Old",
++  greetings: [], exampleDialogs: "", creatorNotes: "", systemPrompt: "",
++  postHistoryInstructions: "", tags: [],
++};
++
++it("hides addition chips with no addition text and requires a chosen field", () => {
++  const provider = newProvider("openrouter", { key: "sk-test", model: "test-model" });
++  act(() => root.render(
++    <AiFill kind="characters" itemId="c1" settings={{ ...structuredClone(emptyData.settings), providers: [provider], activeProvider: provider.id }} current={current} onFill={() => {}} onSettings={() => {}} />,
++  ));
++  const byText = (t) => [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === t);
++  act(() => byText("Fill with AI").click());
++  const toggle = [...document.querySelectorAll("button, [role='switch']")]
++    .find((b) => b.textContent.includes("Faithful translation"));
++  act(() => toggle.click());
++  expect(document.body.textContent).not.toContain("Addition goes to");
++
++  const box = document.querySelector("textarea");
++  act(() => {
++    const set = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
++    set.call(box, "ضيف سيناريو جديد");
++    box.dispatchEvent(new window.Event("input", { bubbles: true }));
++  });
++  expect(document.body.textContent).toContain("Addition goes to");
++  expect(document.body.textContent).toContain("Choose where the addition goes");
++  const scenario = [...document.querySelectorAll("[aria-label='Field the addition goes to'] button")].find((b) => b.textContent.trim() === "Scenario");
++  expect(scenario.getAttribute("aria-checked")).toBe("false");
++  expect(byText("Translate faithfully").disabled).toBe(true);
++
++  act(() => scenario.click());
++  expect(scenario.getAttribute("aria-checked")).toBe("true");
++  expect(byText("Translate faithfully").disabled).toBe(false);
++});
++
++it("returns to normal after a translation: no chosen field, no chips, mode off", async () => {
++  const { vi } = await import("vitest");
++  const arabize = (src) => src.replace(/[A-Za-z]{2,}/g, (w) => "عربي" + "ي".repeat(Math.max(0, w.length - 4)));
++  const sse = (text) => new Response(JSON.stringify({ choices: [{ message: { content: text }, finish_reason: "stop" }] }), { status: 200, headers: { "content-type": "application/json" } });
++  vi.stubGlobal("fetch", vi.fn(async (url, init = {}) => {
++    if (/\/models(\?|$)/.test(String(url))) return new Response(JSON.stringify({ data: [] }), { status: 200 });
++    const body = JSON.parse(init.body || "{}");
++    const system = typeof body.messages?.[0]?.content === "string" ? body.messages[0].content : "";
++    const user = body.messages?.[1]?.content || "";
++    if (system.includes("one addition")) return sse("سيناريو جديد");
++    const src = user.split("<source>\n")[1]?.split("\n</source>")[0] ?? "";
++    return sse(system.includes("transliterate proper names")
++      ? src.split("\n").map((l) => `${l} = عربي`).join("\n") : arabize(src));
++  }));
++  const flush = async (until) => { for (let i = 0; i < 80; i++) { await act(async () => { await new Promise((r) => setTimeout(r, 50)); }); if (until?.()) break; } };
++  const provider = newProvider("openrouter", { key: "sk-test", model: "test-model" });
++  await act(async () => root.render(
++    <AiFill kind="characters" itemId="c2" settings={{ ...structuredClone(emptyData.settings), providers: [provider], activeProvider: provider.id }} current={current} onFill={() => {}} onSettings={() => {}} />,
++  ));
++  const byText = (t) => [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === t);
++  await act(async () => byText("Fill with AI").click());
++  const toggle = [...document.querySelectorAll("button")].find((b) => b.textContent.includes("Faithful translation"));
++  await act(async () => toggle.click());
++  const box = document.querySelector("textarea");
++  await act(async () => {
++    const set = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
++    set.call(box, "ضيف سيناريو جديد");
++    box.dispatchEvent(new window.Event("input", { bubbles: true }));
++  });
++  const chip = () => [...document.querySelectorAll("[aria-label='Field the addition goes to'] button")].find((b) => b.textContent.trim() === "Scenario");
++  await act(async () => chip().click());
++  expect(chip().getAttribute("aria-checked")).toBe("true");
++  await act(async () => byText("Translate faithfully").click());
++  await flush(() => !document.querySelector('section[aria-label^="Fill with AI"]'));
++  /* panel closed on apply; reopen: back to normal, nothing chosen or lingering */
++  await act(async () => byText("Fill with AI").click());
++  await flush(() => document.querySelector('section[aria-label^="Fill with AI"]'));
++  expect(document.body.textContent).not.toContain("Addition goes to");
++  expect(document.querySelector("textarea").value).toBe("");
++  const toggle2 = [...document.querySelectorAll("button")].find((b) => b.textContent.includes("Faithful translation"));
++  expect(toggle2.getAttribute("aria-checked") ?? toggle2.dataset.on ?? "false").not.toBe("true");
++  vi.unstubAllGlobals();
++});
+diff --git a/tests/cardStudio.test.js b/tests/cardStudio.test.js
+index df55ab6..ea2195c 100644
+--- a/tests/cardStudio.test.js
++++ b/tests/cardStudio.test.js
+@@ -195,3 +195,162 @@ describe("cardChecks", () => {
+     expect(ids({ personality: "{{user}} {{user}} {{user}} at Heron Street", exampleDialogs: "<START>\n{{char}}: No." })).toEqual(["user"]);
+   });
+ });
++
++import { TRANSLATE_SYSTEM, chunkText, translateCard } from "../src/lib/cardStudio.js";
++
++describe("translateCard (faithful translation)", () => {
++  const card = {
++    name: "Jenny Slop", tagline: "The neighbour", description: "Desc {{user}} 49",
++    personality: "Persona rules", scenario: "", greetings: [{ label: "Knock", text: "Hi {{char}}" }, { label: "", text: "" }],
++    exampleDialogs: "<START>\n{{char}}: Yes.", creatorNotes: "Desc {{user}} 49",
++    systemPrompt: "Persona rules", postHistoryInstructions: "Stay in scene", tags: ["Female", ""],
++  };
++  /* a realistic mock translation: Arabic words, numbers/macros/placeholders
++     and paragraph shape preserved, so the audit accepts it */
++  const arabize = (src) => src.split(/(\{\{[^}]+\}\}|⟦[^⟧]+⟧)/g)
++    .map((part) => (/^(\{\{|⟦)/.test(part) ? part : part.replace(/[A-Za-z]{2,}/g, (w) => "عربي" + "ي".repeat(Math.max(0, w.length - 4))))).join("");
++  const echo = (system, user) => {
++    if (!user.includes("<source>")) return "عربي";
++    const src = user.split("<source>\n")[1].split("\n</source>")[0];
++    if (system.includes("transliterate proper names")) return src.split("\n").map((l) => `${l} = عربي`).join("\n");
++    return arabize(src);
++  };
++
++  it("plain text per field, duplicates once and copied to both homes, empty never asked", async () => {
++    const seen = [];
++    const ask = vi.fn(async (system, user) => { seen.push(user); return echo(system, user); });
++    const out = await translateCard({ kind: "characters", current: card, ask, retryDelayMs: 0 });
++    /* glossary first, then name, tagline, description(=notes),
++       personality(=system), greeting label+text, exampleDialogs,
++       postHistory, tags in one request */
++    expect(ask).toHaveBeenCalledTimes(10);
++    expect(seen.filter((u) => u.includes("Desc {{user}} 49"))).toHaveLength(1);
++    expect(seen.filter((u) => u.includes("Persona rules"))).toHaveLength(1);
++    expect(out.untranslated).toEqual([]);
++    expect(out.card.scenario).toBe("");
++    expect(out.card.tags).toEqual(["عربييي", ""]);
++    expect(out.card.systemPrompt).toBe("عربيييي عربيي");
++    expect(out.card.personality).toBe("عربيييي عربيي");
++    expect(out.card.creatorNotes).toBe("عربي {{user}} 49");
++    expect(out.card.description).toBe("عربي {{user}} 49");
++  });
++
++  it("never erases a non-empty original: empty result retries once, then keeps and reports both homes", async () => {
++    let personaCalls = 0;
++    const ask = vi.fn(async (system, user) => {
++      if (user.includes("Persona rules")) { personaCalls += 1; return "   "; }
++      return echo(system, user);
++    });
++    const out = await translateCard({ kind: "characters", current: card, ask, retryDelayMs: 0 });
++    expect(personaCalls).toBe(2);
++    expect(out.card.personality).toBe("Persona rules");
++    expect(out.card.systemPrompt).toBe("Persona rules");
++    expect(out.untranslated).toEqual(expect.arrayContaining(["personality", "systemPrompt"]));
++    expect(out.card.description).toBe("عربي {{user}} 49");
++  });
++
++  it("keeps the original and reports when a field request fails after others succeeded", async () => {
++    const ask = vi.fn(async (system, user) => {
++      if (user.includes("Persona rules")) throw new Error("rate limited");
++      return echo(system, user);
++    });
++    const out = await translateCard({ kind: "characters", current: card, ask, retryDelayMs: 0 });
++    expect(out.card.systemPrompt).toBe("Persona rules");
++    expect(out.untranslated).toEqual(expect.arrayContaining(["personality", "systemPrompt"]));
++  });
++
++  it("confines the user's addition to the named field and appends without rewriting the translation", async () => {
++    const systems = [];
++    const ask = vi.fn(async (system, user) => {
++      systems.push([system, user]);
++      if (system.includes("one addition")) return "سيناريو جديد";
++      return echo(system, user);
++    });
++    const out = await translateCard({
++      kind: "characters", current: { ...card, scenario: "Old scenario" },
++      instruction: "ضيف سيناريو جديد", additionField: "scenario", ask, retryDelayMs: 0,
++    });
++    const additionCalls = systems.filter(([s]) => s.includes("one addition"));
++    expect(additionCalls).toHaveLength(1);
++    expect(additionCalls[0][1]).toContain("ضيف سيناريو جديد");
++    expect(additionCalls[0][1]).toContain("inside this field only");
++    for (const [s, u] of systems) if (!s.includes("one addition")) expect(u).not.toContain("ضيف سيناريو جديد");
++    expect(out.card.scenario).toBe("عربي عربييييي\n\nسيناريو جديد");
++    expect(out.card.description).toBe("عربي {{user}} 49");
++  });
++
++  it("fills an empty named field with the addition alone", async () => {
++    const ask = vi.fn(async (system, user) => system.includes("one addition") ? "سيناريو جديد" : echo(system, user));
++    const out = await translateCard({
++      kind: "characters", current: card, instruction: "ضيف سيناريو جديد", additionField: "scenario", ask, retryDelayMs: 0,
++    });
++    expect(out.card.scenario).toBe("سيناريو جديد");
++  });
++
++  it("chunks long fields small and reassembles them in order", async () => {
++    const long = Array.from({ length: 40 }, (_, i) => `Paragraph ${i} ${"x".repeat(200)}`).join("\n\n");
++    expect(chunkText(long).length).toBeGreaterThan(1);
++    expect(Math.max(...chunkText(long).map((c) => c.text.length))).toBeLessThanOrEqual(4000);
++    let n = 0;
++    const ask = vi.fn(async (system, user) => {
++      if (system.includes("transliterate proper names")) return "Paragraph = فقرة";
++      const nums = [...user.matchAll(/Paragraph (\d+)/g)].map((m) => m[1]);
++      n++; return nums.map((num) => `${"عربي ".repeat(45)}${num}`).join("\n\n");
++    });
++    const out = await translateCard({ kind: "personas", current: { name: "", description: long }, ask, retryDelayMs: 0 });
++    expect(ask.mock.calls.length).toBe(chunkText(long).length + 1); /* glossary first */
++    expect(out.card.description.startsWith("عربي")).toBe(true);
++    expect(out.card.name).toBe("");
++  });
++
++  it("fixes the translation style in the system prompt, plain text only", () => {
++    expect(TRANSLATE_SYSTEM).toContain("Skip nothing, shorten nothing, summarise nothing, explain nothing, and add nothing");
++    expect(TRANSLATE_SYSTEM).toContain("no ambiguity");
++    expect(TRANSLATE_SYSTEM).toContain("everyday-life");
++    expect(TRANSLATE_SYSTEM).toContain("{{user}}");
++    expect(TRANSLATE_SYSTEM).toContain("plain text");
++    expect(TRANSLATE_SYSTEM).not.toContain('{"translated"');
++  });
++});
++
++describe("faithful translation image protection", () => {
++  it("never sends img tags to the model and restores links in position, even across chunks", async () => {
++    const img1 = '<img src="https://example.com/jenny-1.png" alt="Jenny">';
++    const img2 = "<img src='https://cdn.example.org/jenny-2.jpg'>";
++    const filler = Array.from({ length: 30 }, (_, i) => `Paragraph ${i} ${"y".repeat(220)}`).join("\n\n");
++    const description = `Before ${img1}\n\n${filler}\n\nAfter ${img2} end`;
++    const sent = [];
++    const ask = vi.fn(async (system, user) => {
++      sent.push(user);
++      const src = user.split("<source>\n")[1].split("\n</source>")[0];
++      if (system.includes("transliterate proper names")) return src.split("\n").map((l) => `${l} = عربي`).join("\n");
++      return src.split(/(⟦[^⟧]+⟧)/g).map((part) => part.startsWith("⟦") ? part : part.replace(/[A-Za-z]{2,}/g, (w) => "عربي" + "ي".repeat(Math.max(0, w.length - 4)))).join("");
++    });
++    const out = await translateCard({
++      kind: "characters",
++      current: { name: "Jenny", description, creatorNotes: `Notes ${img1}` },
++      ask, retryDelayMs: 0,
++    });
++    for (const u of sent) {
++      expect(u).not.toContain("<img");
++      expect(u).not.toContain("example.com/jenny-1.png");
++      expect(u).not.toContain("cdn.example.org/jenny-2.jpg");
++    }
++    expect(out.card.description).toContain("عربي");
++    expect(out.card.description).toContain("https://example.com/jenny-1.png");
++    expect(out.card.description).toContain("https://cdn.example.org/jenny-2.jpg");
++    expect(out.card.description.indexOf("jenny-1")).toBeLessThan(out.card.description.indexOf("jenny-2"));
++    expect(out.card.creatorNotes).toContain("عربي");
++    expect(out.card.creatorNotes).toContain("https://example.com/jenny-1.png");
++    expect(out.untranslated).toEqual([]);
++  });
++
++  it("re-appends an image whose placeholder the model dropped, so it is never lost", async () => {
++    const img = '<img src="https://example.com/kept.png">';
++    const ask = vi.fn(async () => "ترجمة بلا علامة");
++    const out = await translateCard({
++      kind: "personas", current: { name: "", description: `Text ${img} more` }, ask, retryDelayMs: 0,
++    });
++    expect(out.card.description).toContain("https://example.com/kept.png");
++  });
++});
+diff --git a/tests/chubDetail.test.jsx b/tests/chubDetail.test.jsx
+new file mode 100644
+index 0000000..9abd5b1
+--- /dev/null
++++ b/tests/chubDetail.test.jsx
+@@ -0,0 +1,54 @@
++// @vitest-environment jsdom
++import React, { act } from "react";
++import { createRoot } from "react-dom/client";
++import { readFileSync } from "node:fs";
++import { afterEach, beforeEach, describe, expect, it } from "vitest";
++import { Detail } from "../src/pages/library/Profile.jsx";
++import { Modal } from "../src/components/ui.jsx";
++
++globalThis.IS_REACT_ACT_ENVIRONMENT = true;
++let rootEl, listEl, root;
++beforeEach(() => {
++  rootEl = document.body.appendChild(document.createElement("div"));
++  rootEl.className = "nv-root";
++  listEl = rootEl.appendChild(document.createElement("div"));
++  listEl.className = "scrolled-list";
++  root = createRoot(listEl);
++});
++afterEach(() => { act(() => root.unmount()); rootEl.remove(); });
++
++describe("chub card detail placement", () => {
++  it("renders at the app root, never inside the scrolled list it opened from", () => {
++    act(() => root.render(
++      <Detail title="Jenny Slop" onClose={() => {}} pic={<span>pic</span>}>
++        <p>About her</p>
++      </Detail>,
++    ));
++    const dialog = document.querySelector('[role="dialog"]');
++    expect(dialog).toBeTruthy();
++    expect(listEl.contains(dialog)).toBe(false);
++    expect(dialog.closest(".nv-root")).toBe(rootEl);
++    expect(dialog.className).toMatch(/fixed|nv-screen/);
++  });
++
++  it("a plain sheet (the Filter path) also renders at the root from a scrolled list", () => {
++    act(() => root.render(<Modal title="Filter" onClose={() => {}}><p>Sort</p></Modal>));
++    const dialog = document.querySelector('[role="dialog"]');
++    expect(dialog).toBeTruthy();
++    expect(listEl.contains(dialog)).toBe(false);
++    expect(dialog.closest(".nv-root")).toBe(rootEl);
++    expect(dialog.closest(".nv-modal-host")).toBeTruthy();
++  });
++
++  it("fixed surfaces fill the visible screen at any UI zoom", () => {
++    const css = readFileSync("src/styles/parts.css", "utf8");
++    expect(css).toContain(".nv-screen, .nv-modal-host { height: calc(100dvh / var(--nv-ui-scale, 1)); }");
++  });
++
++  it("opening a chub card does not fly a view-transition morph from the scrolled list", () => {
++    const src = readFileSync("src/pages/ChubBrowser.jsx", "utf8");
++    expect(src).not.toContain("withMorph");
++    expect(src).not.toContain("morphFrom");
++    expect(src).toContain("listScroll");
++  });
++});
+diff --git a/tests/greetingImages.test.jsx b/tests/greetingImages.test.jsx
+new file mode 100644
+index 0000000..e63f5e3
+--- /dev/null
++++ b/tests/greetingImages.test.jsx
+@@ -0,0 +1,66 @@
++// @vitest-environment jsdom
++/* Opening pictures: <img> and Markdown images in a greeting show as real
++   sanitised https images in the chat bubble and the editor preview, and
++   survive faithful translation in place. */
++import React, { act } from "react";
++import { createRoot } from "react-dom/client";
++import { afterEach, describe, expect, it, vi } from "vitest";
++import { RP } from "../src/components/RP.jsx";
++import { GreetingsEditor } from "../src/components/forms.jsx";
++import { greetingHtml, hasGreetingImage } from "../src/lib/html.js";
++import { translateCard } from "../src/lib/cardStudio.js";
++
++globalThis.IS_REACT_ACT_ENVIRONMENT = true;
++let host, root;
++const render = async (node) => {
++  host = document.body.appendChild(document.createElement("div"));
++  root = createRoot(host);
++  await act(async () => root.render(node));
++};
++afterEach(() => { act(() => root?.unmount()); host?.remove(); document.body.innerHTML = ""; });
++
++const IMG = "https://ella.janitorai.com/bot-avatars/x.webp";
++
++describe("greeting images", () => {
++  it("sanitises: https img and Markdown kept, handlers and http dropped", () => {
++    const html = greetingHtml(`Hi <img src="${IMG}" onerror="evil()"> ![her](${IMG}) <img src="http://bad.example/x.png"> <script>evil()</script>`);
++    expect(html).toContain(`src="${IMG}"`);
++    expect(html.match(/<img/g)).toHaveLength(2);
++    expect(html).not.toContain("onerror");
++    expect(html).not.toContain("http://bad.example");
++    expect(html).not.toContain("script");
++    expect(html).toContain("max-width:100%");
++    expect(hasGreetingImage(`![x](${IMG})`)).toBe(true);
++    expect(hasGreetingImage("plain text")).toBe(false);
++  });
++
++  it("the opening bubble shows the picture, not the markup", async () => {
++    await render(<RP opening text={`*She waits.*\n<img src="${IMG}">`} />);
++    const img = document.querySelector("img");
++    expect(img?.getAttribute("src")).toBe(IMG);
++    expect(document.body.textContent).not.toContain("<img");
++    expect(document.body.textContent).toContain("She waits.");
++  });
++
++  it("the editor previews the opening picture", async () => {
++    await render(<GreetingsEditor value={[{ id: "g1", label: "", text: `Look ![her](${IMG})` }]} onChange={() => {}} />);
++    expect(document.querySelector('[aria-label="Opening preview"] img')?.getAttribute("src")).toBe(IMG);
++  });
++
++  it("faithful translation keeps the Markdown picture in place", async () => {
++    const arabize = (src) => src.split(/(\{\{[^}]+\}\}|⟦[^⟧]+⟧)/g)
++      .map((p) => (/^(\{\{|⟦)/.test(p) ? p : p.replace(/[A-Za-z]{2,}/g, (w) => "عربي" + "ي".repeat(Math.max(0, w.length - 4))))).join("");
++    const ask = vi.fn(async (system, user) => {
++      const src = user.split("<source>\n")[1]?.split("\n</source>")[0] ?? "";
++      if (system.includes("transliterate proper names")) return src.split("\n").map((l) => `${l} = عربي`).join("\n");
++      expect(src).not.toContain("janitorai.com");
++      return arabize(src);
++    });
++    const out = await translateCard({
++      kind: "characters", ask, retryDelayMs: 0,
++      current: { name: "Jenny", greetings: [{ label: "Knock", text: `She waits ![her](${IMG}) by the door.` }] },
++    });
++    expect(out.card.greetings[0].text).toContain(`![her](${IMG})`);
++    expect(out.card.greetings[0].text).toContain("عربي");
++  });
++});
+diff --git a/tests/janitor.test.js b/tests/janitor.test.js
+new file mode 100644
+index 0000000..8946236
+--- /dev/null
++++ b/tests/janitor.test.js
+@@ -0,0 +1,169 @@
++// @vitest-environment jsdom
++import { describe, expect, it, vi } from "vitest";
++import { hasHtml, htmlToStructured, isFakeGreeting, isJanitorCard, isRefusal, modelText, realNameOf, structuredToHtml } from "../src/lib/janitor.js";
++import { cardPreviewHtml } from "../src/lib/html.js";
++import { translateCard } from "../src/lib/cardStudio.js";
++import { cardFields, characterFromCard } from "../src/lib/cards.js";
++
++const DESC = `<p style="text-align: center;"><img src="https://ella.janitorai.com/media-approved/abc.webp"></p>`
++  + `<p><span style="color: rgb(255, 0, 248);"><strong>˚ ✦ CONTEXT ✦ ˚</strong></span><br>`
++  + `Jenny yard is <strong>UNCUT</strong>. She raised her daughter and sent her off to college.</p>`
++  + `<p><a rel="noopener noreferrer" href="https://tally.so/r/obNJ1X" target="_blank">Bot Suggestions</a> | `
++  + `<span style="color: rgb(255, 75, 0);"><strong>COME AND GET YOUR SLOP</strong></span></p>`;
++const PERSONA = `<Jenny's Persona> Premise: Jenny is lonely.\n\n> Character: Jenny Slop\n\nAge: 49, 5'8\n\nRules stay.`;
++const janitorCard = () => ({
++  name: "Milf Next Door Needs Her Yard Cut", tagline: "",
++  description: DESC, personality: PERSONA, scenario: "Jenny asks {{user}} over.",
++  greetings: [{ label: "", text: "*Jenny knocks.*" }, { label: "Alternate 1", text: "None" }, { label: "Alternate 2", text: "." }],
++  exampleDialogs: "", creatorNotes: DESC, systemPrompt: PERSONA,
++  postHistoryInstructions: "", tags: ["👩‍🦰 Female", "👤 AnyPOV", "❤️‍🔥 Smut", "🌗 Switch"],
++});
++
++describe("janitor detection and housekeeping", () => {
++  it("detects HTML, duplicates, fake greetings and a long title", () => {
++    expect(isJanitorCard(janitorCard())).toBe(true);
++    expect(isJanitorCard({ name: "Jenny", description: "Plain.", greetings: [{ text: "Hi" }] })).toBe(false);
++    expect(isFakeGreeting("None")).toBe(true);
++    expect(isFakeGreeting(".")).toBe(true);
++    expect(isFakeGreeting("*She knocks.*")).toBe(false);
++  });
++
++  it("finds the real name only when stated plainly", () => {
++    expect(realNameOf(janitorCard())).toEqual({ name: "Jenny Slop", tagline: "Milf Next Door Needs Her Yard Cut" });
++    expect(realNameOf({ name: "A Very Long Descriptive Title Here", personality: "No name stated." })).toBeNull();
++    expect(realNameOf({ name: "Jenny Slop", personality: PERSONA })).toBeNull();
++  });
++
++  it("import drops placeholder greetings and demotes the long title", () => {
++    const fields = cardFields({ data: {
++      name: "Milf Next Door Needs Her Yard Cut", description: DESC, personality: PERSONA,
++      scenario: "S", first_mes: "*Jenny knocks.*", alternate_greetings: ["None", "*Later.*", "."],
++      creator_notes: DESC, system_prompt: PERSONA, tags: ["Female"],
++    } });
++    const c = characterFromCard(fields, "", null, null);
++    expect(c.name).toBe("Jenny Slop");
++    expect(c.tagline).toBe("Milf Next Door Needs Her Yard Cut");
++    expect(c.greetings.map((g) => g.text)).toEqual(["*Jenny knocks.*", "*Later.*"]);
++  });
++});
++
++describe("janitor HTML cleaning and rebuild", () => {
++  it("structured text carries no tags or URLs, placeholders in position", () => {
++    const { text, images, links } = htmlToStructured(DESC);
++    expect(text).not.toMatch(/<[^>]+>/);
++    expect(text).not.toContain("janitorai.com");
++    expect(text).not.toContain("tally.so");
++    expect(text).toContain("⟦IMG0⟧");
++    expect(text).toContain("⟦LINK0⟧Bot Suggestions⟦/LINK0⟧");
++    expect(text).toContain("**UNCUT**");
++    expect(images).toHaveLength(1);
++    expect(links).toEqual(["https://tally.so/r/obNJ1X"]);
++  });
++
++  it("rebuilds clean formatted HTML with image, link and colour restored", () => {
++    const prepared = htmlToStructured(DESC);
++    const html = structuredToHtml(prepared.text.replace("CONTEXT", "السياق"), prepared);
++    expect(html).toContain('<img src="https://ella.janitorai.com/media-approved/abc.webp">');
++    expect(html).toContain('<a href="https://tally.so/r/obNJ1X"');
++    expect(html).toContain("السياق");
++    expect(html).toContain("<strong>UNCUT</strong>");
++    expect(html).not.toContain("⟦");
++  });
++
++  it("a dropped image placeholder is re-appended, never lost", () => {
++    const prepared = htmlToStructured(DESC);
++    const html = structuredToHtml("نص بلا صورة", prepared);
++    expect(html).toContain("abc.webp");
++  });
++
++  it("preview keeps the design and strips scripts and handlers", () => {
++    const html = cardPreviewHtml(DESC + `<script>alert(1)</script><p onclick="x()">Hi</p>`);
++    expect(html).toContain("<img");
++    expect(html).toContain("rgb(255, 0, 248)");
++    expect(html).not.toContain("<script");
++    expect(html).not.toContain("onclick");
++    expect(hasHtml(DESC)).toBe(true);
++  });
++
++  it("model text is cleaned of HTML, URLs and placeholders", () => {
++    const t = modelText(DESC);
++    expect(t).not.toMatch(/<[^>]+>|⟦|https?:/);
++    expect(t).toContain("Jenny yard is **UNCUT**");
++    expect(modelText("Plain **text**")).toBe("Plain **text**");
++  });
++
++  it("recognises refusals but not translations", () => {
++    expect(isRefusal("I'm sorry, I can't translate this content.")).toBe(true);
++    expect(isRefusal("جيني وحيدة منذ خمسة عشر عاماً، وتطلب من جارها قص العشب.")).toBe(false);
++  });
++});
++
++
++const arabize = (src) => src.split(/(\{\{[^}]+\}\}|⟦[^⟧]+⟧)/g)
++    .map((part) => (/^(\{\{|⟦)/.test(part) ? part : part.replace(/[A-Za-z]{2,}/g, (w) => "عربي" + "ي".repeat(Math.max(0, w.length - 4))))).join("");
++const mockTranslate = (system, user) => {
++  const src = user.split("<source>\n")[1].split("\n</source>")[0];
++  if (system.includes("transliterate proper names")) return src.split("\n").map((l) => `${l} = عربي`).join("\n");
++  return arabize(src);
++};
++
++describe("faithful translation with janitor support", () => {
++  it("plain text only, duplicates once, tags in one request, fake greetings dropped, real name used", async () => {
++    const sent = [];
++    const ask = vi.fn(async (system, user) => {
++      sent.push([system, user]);
++      expect(system).not.toContain("JSON object");
++      return mockTranslate(system, user);
++    });
++    const out = await translateCard({ kind: "characters", current: janitorCard(), ask, retryDelayMs: 0 });
++    /* description+notes once, personality+system once: no twin requests */
++    expect(sent.filter(([, u]) => u.includes("Field: Description") && u.includes("UNCUT"))).toHaveLength(1);
++    expect(sent.filter(([, u]) => u.includes("Field: Personality") && u.includes("Premise"))).toHaveLength(1);
++    /* no URL or HTML tag reaches the model */
++    for (const [, u] of sent) {
++      expect(u).not.toContain("janitorai.com");
++      expect(u).not.toContain("tally.so");
++      expect(u).not.toMatch(/<span|<img|<a /);
++    }
++    expect(out.untranslated).toEqual([]);
++    expect(out.card.description).toBe(out.card.creatorNotes);
++    expect(out.card.description).toContain('<img src="https://ella.janitorai.com/media-approved/abc.webp">');
++    expect(out.card.personality).toBe(out.card.systemPrompt);
++    expect(out.card.name).toBe("عربيي عربي");
++    expect(out.card.tagline).toBe("عربي عربي عربي عربيي عربي عربي عربي");
++    expect(out.card.greetings).toHaveLength(1);
++    expect(out.card.tags).toEqual(["👩‍🦰 عربييي", "👤 عربييي", "❤️‍🔥 عربي", "🌗 عربييي"]);
++    expect(sent.filter(([, u]) => u.includes("(tags)"))).toHaveLength(1);
++  });
++
++  it("section-object description and personality are translated, never skipped", async () => {
++    const ask = vi.fn(async (system, user) => mockTranslate(system, user));
++    const out = await translateCard({
++      kind: "characters", retryDelayMs: 0, ask,
++      current: {
++        name: "Jenny", tagline: "", scenario: "S", greetings: [], exampleDialogs: [],
++        description: { notes: DESC }, personality: { likes: ["Baking"], limits: ["None of that"] },
++        creatorNotes: DESC, systemPrompt: "", postHistoryInstructions: "", tags: [],
++      },
++    });
++    expect(out.card.description.notes).toContain("عربي");
++    expect(out.card.description.notes).toContain("abc.webp");
++    expect(out.card.creatorNotes).toBe(out.card.description.notes);
++    expect(out.card.personality.likes).toEqual(["عربييي"]);
++    expect(out.untranslated).toEqual([]);
++  });
++
++  it("a refused field retries simply, then keeps its original and is reported", async () => {
++    let personaCalls = 0;
++    const ask = vi.fn(async (system, user) => {
++      if (user.includes("Field: Personality") && user.includes("Premise")) { personaCalls += 1; return "I'm sorry, I can't translate this."; }
++      return mockTranslate(system, user);
++    });
++    const out = await translateCard({ kind: "characters", current: janitorCard(), ask, retryDelayMs: 0 });
++    expect(personaCalls).toBe(2);
++    expect(out.card.personality).toBe(PERSONA);
++    expect(out.card.systemPrompt).toBe(PERSONA);
++    expect(out.untranslated).toEqual(expect.arrayContaining(["personality", "systemPrompt"]));
++    expect(out.card.scenario).toContain("عربي");
++  });
++});
+diff --git a/tests/loreEntryTranslate.test.jsx b/tests/loreEntryTranslate.test.jsx
+new file mode 100644
+index 0000000..040d3b3
+--- /dev/null
++++ b/tests/loreEntryTranslate.test.jsx
+@@ -0,0 +1,80 @@
++// @vitest-environment jsdom
++/* Per-entry lorebook translation: a translate mark in front of every entry
++   in the list, translating that entry alone without opening it, with a
++   visible working/done status on the entry itself. */
++import React, { act } from "react";
++import { createRoot } from "react-dom/client";
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++import { LorebookForm } from "../src/components/LorebookForm.jsx";
++import { newProvider } from "../src/lib/providers.js";
++import { emptyData } from "../src/lib/data.js";
++
++globalThis.IS_REACT_ACT_ENVIRONMENT = true;
++let host, root, requests;
++const arabize = (src) => src.split(/(\{\{[^}]+\}\}|⟦[^⟧]+⟧)/g)
++  .map((p) => (/^(\{\{|⟦)/.test(p) ? p : p.replace(/[A-Za-z]{2,}/g, (w) => "عربي" + "ي".repeat(Math.max(0, w.length - 4))))).join("");
++const sse = (text) => new Response(JSON.stringify({ choices: [{ message: { content: text }, finish_reason: "stop" }] }), { status: 200, headers: { "content-type": "application/json" } });
++
++beforeEach(() => {
++  host = document.body.appendChild(document.createElement("div"));
++  root = createRoot(host);
++  requests = [];
++  vi.stubGlobal("fetch", vi.fn(async (url, init = {}) => {
++    if (/\/models(\?|$)/.test(String(url))) return new Response(JSON.stringify({ data: [] }), { status: 200 });
++    const body = JSON.parse(init.body || "{}");
++    requests.push(body);
++    const system = typeof body.messages?.[0]?.content === "string" ? body.messages[0].content : "";
++    const user = body.messages?.[1]?.content || "";
++    const src = user.split("<source>\n")[1]?.split("\n</source>")[0] ?? "";
++    const reply = system.includes("transliterate proper names")
++      ? src.split("\n").map((l) => `${l} = عربي`).join("\n")
++      : arabize(src);
++    return sse(reply);
++  }));
++});
++afterEach(() => { act(() => root.unmount()); host.remove(); document.body.innerHTML = ""; vi.unstubAllGlobals(); });
++
++const flush = async (until) => { for (let i = 0; i < 80; i++) { await act(async () => { await new Promise((r) => setTimeout(r, 50)); }); if (until?.()) break; } };
++
++describe("lorebook entry translate button", () => {
++  it("translates only the pressed entry from the list, with visible status", { timeout: 20000 }, async () => {
++    const provider = newProvider("openrouter", { key: "sk-test", model: "test-model" });
++    const settings = { ...structuredClone(emptyData.settings), providers: [provider], activeProvider: provider.id };
++    const book = {
++      id: "b1", name: "Vader lore", description: "",
++      entries: [
++        { id: "e1", comment: "The suit", keys: ["suit"], secondaryKeys: [], content: "Her suit keeps her alive.", enabled: true, constant: false, selective: false, logic: "and_any", caseSensitive: false, order: 42 },
++        { id: "e2", comment: "The master", keys: ["Palpatine"], secondaryKeys: [], content: "Palpatine owns her loyalty.", enabled: true, constant: false, selective: false, logic: "and_any", caseSensitive: false, order: 7 },
++      ],
++    };
++    let saved = null;
++    await act(async () => root.render(
++      <LorebookForm initial={book} title="Character lorebook" embeddedIn="Darth Vader"
++        settings={settings}
++        cardContext={{ name: "Darth Vader", description: "She fell.", tags: ["Female"] }}
++        onSave={(b) => { saved = b; }} onClose={() => {}} />,
++    ));
++    await flush();
++    const buttons = [...document.querySelectorAll("button")];
++    const marks = buttons.filter((b) => b.getAttribute("aria-label")?.startsWith("Translate entry"));
++    expect(marks).toHaveLength(2);
++    await act(async () => marks[0].dispatchEvent(new MouseEvent("click", { bubbles: true })));
++    await flush(() => document.querySelector('[data-entry-status="done"], [data-entry-status="failed"]'));
++    expect(document.querySelector("[data-entry-status=\"done\"]")).toBeTruthy();
++    expect(document.body.textContent).toContain("Translated");
++    /* only the first entry was sent for translation */
++    const sent = requests.map((r) => r.messages?.[1]?.content || "").join("\n");
++    expect(sent).toContain("Her suit keeps her alive");
++    expect(sent).not.toContain("Palpatine owns her loyalty");
++    /* save and check: first entry Arabic with original key kept, second untouched */
++    const done = buttons.find((b) => b.textContent.trim() === "Done")
++      || [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Done");
++    await act(async () => done.dispatchEvent(new MouseEvent("click", { bubbles: true })));
++    expect(saved.entries[0].content).toContain("عربي");
++    expect(saved.entries[0].keys[0]).toBe("suit");
++    expect(saved.entries[0].keys.length).toBe(2);
++    expect(saved.entries[0].order).toBe(42);
++    expect(saved.entries[1].content).toBe("Palpatine owns her loyalty.");
++    expect(saved.entries[1].keys).toEqual(["Palpatine"]);
++  });
++});
+diff --git a/tests/providerTransport.test.js b/tests/providerTransport.test.js
+index cfd4634..b88a5a6 100644
+--- a/tests/providerTransport.test.js
++++ b/tests/providerTransport.test.js
+@@ -24,3 +24,93 @@ it("binds image generation to the approved Bridge", () => {
+   const provider = { id: "host", preset: "nova-bridge", key: "fixture", pairedBase: "http://localhost:5005/v1", base: "https://elsewhere.example" };
+   expect(resolveImageBackend({ providers: [provider] }, { provider: "saved:host" })).toBeNull();
+ });
++
++/* corsfix: remote HTTPS providers go native on Android so a custom endpoint
++   with no CORS headers on its actual response is not blocked by the WebView;
++   local servers and Nova Bridge stay on fetch. */
++import { describe } from "vitest";
++import { needsNative } from "../src/lib/providerTransport.js";
++import { needsNative as needsNativeFromApi } from "../src/lib/api.js";
++
++describe("needsNative (corsfix)", () => {
++  it("sends remote HTTPS custom endpoints native", () => {
++    expect(needsNative("https://100milionseek.top/v1/models")).toBe(true);
++    expect(needsNative("https://bansos.gratis/v1/chat/completions")).toBe(true);
++    expect(needsNative("https://api.example.com/v1/messages")).toBe(true);
++    expect(needsNativeFromApi("https://100milionseek.top/v1/models")).toBe(true);
++  });
++
++  it("keeps LAN servers and Nova Bridge on fetch", () => {
++    expect(needsNative("http://localhost:5005/health")).toBe(false);
++    expect(needsNative("http://127.0.0.1:5005/v1/models")).toBe(false);
++    expect(needsNative("https://localhost:5005/health")).toBe(false);
++    expect(needsNative("http://192.168.1.5:5001/v1/models")).toBe(false);
++    expect(needsNative("https://my-pc.tail1234.ts.net/health")).toBe(false);
++  });
++
++  it("sends loopback HTTP providers native (AIS Companion in Neconyan)", () => {
++    expect(needsNative("http://127.0.0.1:41892/v1/models")).toBe(true);
++    expect(needsNative("http://127.0.0.1:41892/v1/chat/completions")).toBe(true);
++    expect(needsNative("http://localhost:41891/v1/models")).toBe(true);
++    expect(needsNative("http://127.0.0.1:11434/v1/models")).toBe(true);
++  });
++
++  it("rejects plain HTTP remote and garbage", () => {
++    expect(needsNative("http://api.example.com/v1/models")).toBe(false);
++    expect(needsNative("not a url")).toBe(false);
++  });
++});
++
++describe("providerFetch native routing (corsfix)", () => {
++  function stubNative() {
++    const listeners = { chunk: [], end: [], error: [] };
++    const stream = vi.fn(async ({ id }) => {
++      queueMicrotask(() => {
++        for (const l of listeners.chunk) l({ id, text: "{\"ok\":true}\n" });
++        for (const l of listeners.end) l({ id });
++      });
++      return { status: 200, headers: { "content-type": "application/json" } };
++    });
++    const plugin = {
++      stream,
++      cancel: vi.fn(async () => {}),
++      addListener: vi.fn(async (name, fn) => { listeners[name].push(fn); return { remove: () => {} }; }),
++    };
++    vi.stubGlobal("window", { Capacitor: { isNativePlatform: () => true, Plugins: { NovaHttp: plugin } } });
++    return { stream };
++  }
++  
++
++  it("routes a remote HTTPS provider request through NovaHttp, not fetch", async () => {
++    const { stream } = stubNative();
++    const fetchStub = vi.fn(async () => { throw new Error("fetch must not be used"); });
++    vi.stubGlobal("fetch", fetchStub);
++    const res = await providerFetch("https://100milionseek.top/v1/models", {
++      headers: { Authorization: "Bearer k" },
++    });
++    expect(stream).toHaveBeenCalledTimes(1);
++    expect(fetchStub).not.toHaveBeenCalled();
++    expect(res.status).toBe(200);
++    expect(await res.json()).toEqual({ ok: true });
++  });
++
++  it("keeps localhost on fetch even on a native platform", async () => {
++    const { stream } = stubNative();
++    const fetchStub = vi.fn(async () => new Response("{}", { status: 200 }));
++    vi.stubGlobal("fetch", fetchStub);
++    const res = await providerFetch("http://localhost:5005/health", {});
++    expect(stream).not.toHaveBeenCalled();
++    expect(fetchStub).toHaveBeenCalledTimes(1);
++    expect(res.status).toBe(200);
++  });
++
++  it("honours native:false for binary replies", async () => {
++    const { stream } = stubNative();
++    const fetchStub = vi.fn(async () => new Response("audio", { status: 200 }));
++    vi.stubGlobal("fetch", fetchStub);
++    await providerFetch("https://api.example.com/v1/audio/speech", { method: "POST", native: false, body: "{}" });
++    expect(stream).not.toHaveBeenCalled();
++    expect(fetchStub).toHaveBeenCalledTimes(1);
++    expect(fetchStub.mock.calls[0][1]).not.toHaveProperty("native");
++  });
++});
+diff --git a/tests/providers.test.js b/tests/providers.test.js
+index 253ac10..1e45a33 100644
+--- a/tests/providers.test.js
++++ b/tests/providers.test.js
+@@ -332,13 +332,19 @@ describe("services that refuse web pages", () => {
+     expect(calls[0].data.model).toBe("nvidia/nemotron");
+   });
+ 
+-  it("keeps other services on fetch in the app", async () => {
+-    const calls = stubStream([{ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] }]);
+-    const request = vi.fn();
++  /* corsfix: every remote HTTPS service goes native in the app, not only
++     the allow-listed ones, so custom endpoints without CORS headers work. */
++  it("sends other remote HTTPS services native in the app too", async () => {
++    const fetchSpy = vi.fn();
++    vi.stubGlobal("fetch", fetchSpy);
++    const text = `data: ${JSON.stringify({ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`;
++    const request = vi.fn(async () => ({ status: 200, headers: {}, data: text }));
+     vi.stubGlobal("window", { Capacitor: { isNativePlatform: () => true, Plugins: { CapacitorHttp: { request } } } });
+-    await streamChat({ settings: withProvider(newProvider("groq", { key: "gsk_1", model: "m" })), messages: [{ role: "user", content: "hi" }], onToken: () => {} });
+-    expect(calls).toHaveLength(1);
+-    expect(request).not.toHaveBeenCalled();
++    let out = "";
++    await streamChat({ settings: withProvider(newProvider("groq", { key: "gsk_1", model: "m" })), messages: [{ role: "user", content: "hi" }], onToken: (t) => { out += t; } });
++    expect(out).toBe("ok");
++    expect(request).toHaveBeenCalledTimes(1);
++    expect(fetchSpy).not.toHaveBeenCalled();
+   });
+ });
+ 
+diff --git a/tests/translateScope.test.jsx b/tests/translateScope.test.jsx
+new file mode 100644
+index 0000000..17a18f5
+--- /dev/null
++++ b/tests/translateScope.test.jsx
+@@ -0,0 +1,116 @@
++// @vitest-environment jsdom
++/* corsfix5: Faithful translation hides nothing. Part, Interview questions
++   and the writing prompt (Custom included) stay visible; Part scopes the
++   translation; remote endpoints run fields in parallel, local ones in
++   sequence; progress counts finished units. */
++import React, { act } from "react";
++import { createRoot } from "react-dom/client";
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++import { AiFill } from "../src/components/AiFill.jsx";
++import { newProvider } from "../src/lib/providers.js";
++import { emptyData } from "../src/lib/data.js";
++import { chunkText, resultFill, translateCard } from "../src/lib/cardStudio.js";
++
++globalThis.IS_REACT_ACT_ENVIRONMENT = true;
++let host, root;
++beforeEach(() => { host = document.body.appendChild(document.createElement("div")); root = createRoot(host); });
++afterEach(() => { act(() => root.unmount()); host.remove(); document.body.innerHTML = ""; vi.unstubAllGlobals(); });
++
++const current = {
++  name: "Jenny", tagline: "Tag", description: "Desc", personality: "Calm", scenario: "Old",
++  greetings: [{ label: "Hi", text: "Hello there" }], exampleDialogs: "Talk",
++  creatorNotes: "Notes", systemPrompt: "Rules", postHistoryInstructions: "Later", tags: ["Female"],
++};
++
++const render = (settings) => act(() => root.render(
++  <AiFill kind="characters" itemId="c5" settings={settings} current={current} onFill={() => {}} onSettings={() => {}} />,
++));
++const settingsFor = (provider) => ({ ...structuredClone(emptyData.settings), providers: [provider], activeProvider: provider.id });
++const byText = (t) => [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === t);
++
++it("hides nothing when Faithful translation is switched on", () => {
++  const provider = newProvider("openrouter", { key: "sk-test", model: "test-model" });
++  render(settingsFor(provider));
++  act(() => byText("Fill with AI").click());
++  const toggle = [...document.querySelectorAll("button")].find((b) => b.textContent.includes("Faithful translation"));
++  act(() => toggle.click());
++  for (const label of ["Whole card", "Name", "Tagline", "Description", "Personality", "Scenario",
++    "Openings", "Example dialogue", "Creator notes", "System prompt", "Post-history instructions", "Tags"]) {
++    expect(byText(label), label).toBeTruthy();
++  }
++  expect(document.body.textContent).toContain("Interview questions");
++  expect(document.body.textContent).toContain("Writing prompt");
++  expect(byText("Custom")).toBeTruthy();
++  /* Whole card is the default scope */
++  expect(byText("Whole card").getAttribute("aria-checked")).toBe("true");
++});
++
++const arabize = (src) => src.replace(/[A-Za-z]{2,}/g, (w) => "عربي" + "ي".repeat(Math.max(0, w.length - 4)));
++const ask = async (system, user) => {
++  const src = user.split("<source>\n")[1]?.split("\n</source>")[0] ?? "";
++  return system.includes("transliterate proper names")
++    ? src.split("\n").map((l) => `${l} = عربي`).join("\n") : arabize(src);
++};
++
++it("Part scopes translation to one field; other fields stay untouched", async () => {
++  const out = await translateCard({ kind: "characters", current, part: "scenario", ask, retryDelayMs: 0 });
++  expect(out.part).toBe("scenario");
++  expect(out.card.scenario).not.toBe("Old");
++  expect(out.card.description).toBe("Desc");
++  expect(out.card.name).toBe("Jenny");
++  expect(out.card.tags).toEqual(["Female"]);
++  expect(resultFill("characters", { studio: true, translated: true, part: "scenario", card: out.card }))
++    .toEqual({ part: "scenario", values: { scenario: out.card.scenario } });
++});
++
++it("remote concurrency overlaps fields; concurrency 1 stays sequential", async () => {
++  const track = () => {
++    let live = 0, peak = 0;
++    const slow = async (system, user) => {
++      live += 1; peak = Math.max(peak, live);
++      await new Promise((r) => setTimeout(r, 15));
++      live -= 1;
++      return ask(system, user);
++    };
++    return { slow, peak: () => peak };
++  };
++  const remote = track();
++  await translateCard({ kind: "characters", current, concurrency: 3, ask: remote.slow, retryDelayMs: 0 });
++  expect(remote.peak()).toBeGreaterThan(1);
++  const local = track();
++  await translateCard({ kind: "characters", current, concurrency: 1, ask: local.slow, retryDelayMs: 0 });
++  expect(local.peak()).toBe(1);
++});
++
++it("progress counts finished units and reaches 100", async () => {
++  const seen = [];
++  await translateCard({
++    kind: "characters", current, concurrency: 3, ask, retryDelayMs: 0,
++    onProgress: (pct, done, total) => seen.push([pct, done, total]),
++  });
++  expect(seen[0]).toEqual([0, 0, seen[0][2]]);
++  expect(seen.at(-1)[0]).toBe(100);
++  expect(seen.at(-1)[1]).toBe(seen.at(-1)[2]);
++  const pcts = seen.map(([p]) => p);
++  expect(pcts).toEqual([...pcts].sort((a, b) => a - b));
++});
++
++it("chunks are ~4000 characters now", () => {
++  const text = ("word ".repeat(900) + "\n\n").repeat(3);
++  const chunks = chunkText(text);
++  expect(chunks.length).toBeLessThanOrEqual(4);
++  expect(chunks.every((c) => c.text.length <= 4000)).toBe(true);
++});
++
++it("a timed-out field keeps its original and is reported, without a retry wait", async () => {
++  let calls = 0;
++  const flaky = async (system, user) => {
++    calls += 1;
++    if (user.includes("(scenario)")) throw new DOMException("timed out", "TimeoutError");
++    return ask(system, user);
++  };
++  const out = await translateCard({ kind: "characters", current, ask: flaky, retryDelayMs: 0 });
++  expect(out.card.scenario).toBe("Old");
++  expect(out.untranslated).toContain("scenario");
++  expect(out.card.description).not.toBe("Desc");
++});
+diff --git a/tests/translateSerious.test.js b/tests/translateSerious.test.js
+new file mode 100644
+index 0000000..88dac91
+--- /dev/null
++++ b/tests/translateSerious.test.js
+@@ -0,0 +1,187 @@
++/* Serious faithful translation (corsfix4): identity/gender context on every
++   request, a name glossary imposed verbatim, no softening, and an audit
++   that retries a clear violation once with the fault named. */
++import { describe, expect, it, vi } from "vitest";
++import {
++  TRANSLATE_SYSTEM, auditTranslation, identityOf, parseGlossary, properNamesOf, translateCard, translateLoreEntry,
++} from "../src/lib/cardStudio.js";
++
++const arabize = (src) => src.split(/(\{\{[^}]+\}\}|⟦[^⟧]+⟧)/g)
++    .map((part) => (/^(\{\{|⟦)/.test(part) ? part : part.replace(/[A-Za-z]{2,}/g, (w) => "عربي" + "ي".repeat(Math.max(0, w.length - 4))))).join("");
++const glossaryReply = (src) => src.split("\n").map((l) => `${l} = عربي`).join("\n");
++const srcOf = (user) => user.split("<source>\n")[1].split("\n</source>")[0];
++
++const vader = () => ({
++  name: "Darth Vader", tagline: "She will make certain they don't leave alive",
++  description: "Anakin Skywalker fell. Palpatine watched her. Anakin burned, and Darth Vader rose at 43.",
++  personality: "", scenario: "", greetings: [{ label: "", text: "*She breathes.*" }],
++  exampleDialogs: "", creatorNotes: "I like a woman who will just fucking kill me.",
++  systemPrompt: "", postHistoryInstructions: "",
++  tags: ["Female", "Dominant", "Villain"],
++});
++
++describe("identity and glossary extraction", () => {
++  it("reads female gender from tags and states feminine agreement", () => {
++    const id = identityOf(vader());
++    expect(id.gender).toBe("female");
++    expect(id.block).toContain("Character: Darth Vader");
++    expect(id.block).toContain("feminine Arabic forms");
++    expect(identityOf({ name: "Rook", tags: ["Male"], description: "He waits." }).gender).toBe("male");
++    expect(identityOf({ name: "Rook", description: "She waits. Her hand shakes. She smiles." }).gender).toBe("female");
++  });
++
++  it("extracts repeated proper names and absorbs parts into longer names", () => {
++    const names = properNamesOf(vader());
++    expect(names).toContain("Darth Vader");
++    expect(names).toContain("Anakin Skywalker");
++    expect(names).toContain("Palpatine");
++    expect(names).not.toContain("Vader");
++    expect(names).not.toContain("She");
++  });
++
++  it("parses only Arabic glossary lines for listed names", () => {
++    const g = parseGlossary("Anakin = أناكين\nPalpatine: بالبتين\nNobody = لا أحد\nBroken line", ["Anakin", "Palpatine"]);
++    expect([...g.entries()]).toEqual([["Anakin", "أناكين"], ["Palpatine", "بالبتين"]]);
++  });
++});
++
++describe("auditTranslation", () => {
++  it("accepts a faithful Arabic result and names each clear violation", () => {
++    expect(auditTranslation("She is 43, {{user}}.", "عمرها 43، {{user}}.", new Map())).toEqual([]);
++    expect(auditTranslation("She is 43.", "عمرها 44.", new Map()).join(" ")).toContain("numbers changed");
++    expect(auditTranslation("Hi {{user}}", "مرحباً", new Map()).join(" ")).toContain("macros");
++    expect(auditTranslation("One.\n\nTwo.\n\nThree.\n\nFour.", "واحد اثنان ثلاثة أربعة.", new Map()).join(" ")).toContain("paragraphs collapsed");
++    expect(auditTranslation("Anakin watched her burn slowly today.", "Anakin watched her burn.", new Map()).join(" ")).toContain("untranslated English");
++    const long = "word ".repeat(60);
++    expect(auditTranslation(long, "قصير.", new Map()).join(" ")).toContain("far shorter");
++  });
++});
++
++describe("serious translateCard", () => {
++  it("carries gender context and the glossary into every request, tags included", async () => {
++    const sent = [];
++    const ask = vi.fn(async (system, user) => {
++      sent.push([system, user]);
++      if (system.includes("transliterate proper names")) {
++        return srcOf(user).split("\n").map((l) => `${l} = ${l === "Darth Vader" ? "دارث فيدر" : l === "Anakin Skywalker" ? "أناكين سكاي ووكر" : "عربي"}`).join("\n");
++      }
++      return arabize(srcOf(user));
++    });
++    const out = await translateCard({ kind: "characters", current: vader(), ask, retryDelayMs: 0 });
++    expect(out.untranslated).toEqual([]);
++    const fieldCalls = sent.filter(([s]) => !s.includes("transliterate proper names"));
++    for (const [, u] of fieldCalls) {
++      expect(u).toContain("Gender: female");
++      expect(u).toContain("Darth Vader = دارث فيدر");
++      expect(u).toContain("Anakin Skywalker = أناكين سكاي ووكر");
++    }
++    const tagCall = fieldCalls.find(([, u]) => u.includes("(tags)"));
++    expect(tagCall[1]).toContain("feminine Arabic forms, never masculine");
++    expect(out.card.tags).toHaveLength(3);
++  });
++
++  it("retries a violating result once with the fault named, then accepts the fix", async () => {
++    let descCalls = 0;
++    const ask = vi.fn(async (system, user) => {
++      if (system.includes("transliterate proper names")) return glossaryReply(srcOf(user));
++      if (user.includes("Field: Description")) {
++        descCalls += 1;
++        if (descCalls === 1) return "Anakin watched her at 44."; /* Latin left, number changed */
++        expect(user).toContain("Your previous attempt broke these rules");
++        expect(user).toContain("numbers changed");
++        expect(user).toContain("untranslated English");
++      }
++      return arabize(srcOf(user));
++    });
++    const out = await translateCard({ kind: "characters", current: vader(), ask, retryDelayMs: 0 });
++    expect(descCalls).toBe(2);
++    expect(out.untranslated).toEqual([]);
++    expect(out.card.description).toContain("43");
++    expect(out.card.description).not.toContain("Anakin");
++  });
++
++  it("keeps the original and reports when the retry still violates", async () => {
++    const ask = vi.fn(async (system, user) => {
++      if (system.includes("transliterate proper names")) return glossaryReply(srcOf(user));
++      if (user.includes("Field: Description")) return "Still English, still wrong at 44.";
++      return arabize(srcOf(user));
++    });
++    const out = await translateCard({ kind: "characters", current: vader(), ask, retryDelayMs: 0 });
++    expect(out.card.description).toBe(vader().description);
++    expect(out.untranslated).toContain("description");
++  });
++
++  it("forbids softening in the system prompt", () => {
++    expect(TRANSLATE_SYSTEM).toContain("Do not soften anything");
++    expect(TRANSLATE_SYSTEM).toContain("profanity, insults, boldness, roughness");
++    expect(TRANSLATE_SYSTEM).toContain("Never sanitise, euphemise, moralise");
++    expect(TRANSLATE_SYSTEM).toContain("No conversion, no invention, no commentary");
++  });
++});
++
++describe("lorebook entry translation (per entry, never with the card)", () => {
++  const entry = () => ({
++    id: "e1", comment: "The suit", keys: ["suit", "breathing"], secondaryKeys: ["helmet"],
++    content: "Her suit keeps her alive. She hates it.", enabled: true, constant: false,
++    selective: true, logic: "and_any", caseSensitive: false, order: 42,
++    probability: 70, useProbability: true, sticky: 2, cooldown: 5, delay: 1,
++    group: "g", groupWeight: 33, scanDepth: 6, matchWholeWords: true,
++  });
++
++  it("card translation never touches the lorebook", async () => {
++    const ask = vi.fn(async (system, user) => {
++      if (system.includes("transliterate proper names")) return glossaryReply(srcOf(user));
++      expect(user).not.toContain("Her suit keeps her alive");
++      return arabize(srcOf(user));
++    });
++    const book = { id: "b1", name: "Vader lore", entries: [entry()] };
++    const out = await translateCard({
++      kind: "characters", current: { ...vader(), lorebook: book }, ask, retryDelayMs: 0,
++    });
++    expect(out.card.lorebook).toBeUndefined();
++    expect(book.entries[0].content).toBe("Her suit keeps her alive. She hates it.");
++    expect(book.name).toBe("Vader lore");
++  });
++
++  it("one entry alone: title/content translated, keys kept plus Arabic, settings untouched", async () => {
++    const sent = [];
++    const ask = vi.fn(async (system, user) => {
++      sent.push(user);
++      if (system.includes("transliterate proper names")) return glossaryReply(srcOf(user));
++      return arabize(srcOf(user));
++    });
++    const before = entry();
++    const { entry: done, failed } = await translateLoreEntry({
++      entry: before, card: vader(), ask, retryDelayMs: 0,
++    });
++    expect(failed).toEqual([]);
++    expect(done.comment).toContain("عربي");
++    expect(done.content).toContain("عربي");
++    expect(done.content).not.toContain("suit keeps");
++    expect(done.keys.slice(0, 2)).toEqual(["suit", "breathing"]);
++    expect(done.keys.length).toBe(4);
++    expect(done.keys[2]).toContain("عربي");
++    expect(done.secondaryKeys[0]).toBe("helmet");
++    expect(done.secondaryKeys.length).toBe(2);
++    for (const k of ["order", "probability", "useProbability", "sticky", "cooldown", "delay",
++      "group", "groupWeight", "scanDepth", "matchWholeWords", "enabled", "constant",
++      "selective", "logic", "caseSensitive", "id"]) {
++      expect(done[k]).toEqual(before[k]);
++    }
++    for (const u of sent.filter((x) => x.includes("Lorebook"))) expect(u).toContain("Gender: female");
++  });
++
++  it("a failed part keeps its original and is named", async () => {
++    const ask = vi.fn(async (system, user) => {
++      if (system.includes("transliterate proper names")) return glossaryReply(srcOf(user));
++      if (user.includes("Her suit keeps her alive")) return "Still English and wrong.";
++      return arabize(srcOf(user));
++    });
++    const { entry: done, failed } = await translateLoreEntry({
++      entry: entry(), card: vader(), ask, retryDelayMs: 0,
++    });
++    expect(done.content).toBe("Her suit keeps her alive. She hates it.");
++    expect(failed).toContain("content");
++    expect(done.comment).toContain("عربي");
++  });
++});
