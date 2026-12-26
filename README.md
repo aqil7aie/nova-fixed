@@ -12,7 +12,7 @@ WebView, so a working endpoint fails with "Could not reach ...". Nova already
 ships a native `NovaHttp` plugin, but it was only used for allow-listed
 built-in providers marked `cors: false` (NVIDIA only).
 
-## The patch (`nova-corsfix2.patch`, supersedes `nova-corsfix1.patch`)
+## The patch (`nova-corsfix3.patch`, supersedes `nova-corsfix2.patch`)
 
 - On Android, every remote HTTPS provider request goes native first through
   `NovaHttp` (streaming, cancellable) or Capacitor native HTTP. No
@@ -54,3 +54,21 @@ original is kept and the field is named in a warning. Description images
 (`<img>` tags) are masked before the request and restored verbatim, link and
 position intact. An optional user addition (for example «ضيف سيناريو جديد»)
 is generated separately and appended to the one named field only.
+
+## Janitor support and sheet placement (corsfix3)
+
+Faithful translation is now plain text only (no JSON contract for HTML and
+long fields to break), in ~2000-character chunks. Janitor HTML is cleaned to
+structured text before sending — images, links and colours travel as
+placeholders and are restored in position — then rebuilt as clean formatted
+HTML. Fields duplicated verbatim are translated once and copied to both
+homes; tags go in one request; placeholder greetings ("None", ".") are
+dropped; a long descriptive title becomes the tagline when the card states
+a real name. In the editor the Janitor design shows formatted in a sanitised
+preview, never as raw HTML, and the model reads cleaned text only.
+
+Every modal/sheet now renders at the app root instead of inside the scrolled
+page it opened from, and fixed surfaces take a zoom-compensated dvh height,
+so Filter and card details cannot escape above or below the screen from a
+scrolled Chub list. Opening a Chub card no longer flies a view-transition
+morph, and the list scroll place is restored on close.
