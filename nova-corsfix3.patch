@@ -1,0 +1,1830 @@
+diff --git a/capacitor.config.json b/capacitor.config.json
+index 2a8b443..698b49c 100644
+--- a/capacitor.config.json
++++ b/capacitor.config.json
+@@ -1,6 +1,6 @@
+ {
+-  "appId": "com.nova.roleplay",
+-  "appName": "Nova",
++  "appId": "com.nova.roleplay.fix",
++  "appName": "Nova Fix",
+   "webDir": "dist",
+   "android": {
+     "path": "mobile/android",
+diff --git a/mobile/android/app/build.gradle b/mobile/android/app/build.gradle
+index b3c2fac..8306d9c 100644
+--- a/mobile/android/app/build.gradle
++++ b/mobile/android/app/build.gradle
+@@ -4,12 +4,12 @@ android {
+     namespace = "com.nova.roleplay"
+     compileSdk = rootProject.ext.compileSdkVersion
+     defaultConfig {
+-        applicationId "com.nova.roleplay"
++        applicationId "com.nova.roleplay.fix"
+         minSdkVersion rootProject.ext.minSdkVersion
+         targetSdkVersion rootProject.ext.targetSdkVersion
+         // versionCode only ever goes up (an installed build refuses a lower one).
+         // versionName comes from package.json, the one place the version is set.
+-        versionCode 41
++        versionCode 43
+         versionName new groovy.json.JsonSlurper().parse(rootProject.file("../../package.json")).version
+         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+         aaptOptions {
+diff --git a/mobile/android/app/src/main/java/com/nova/roleplay/NovaHttpPlugin.java b/mobile/android/app/src/main/java/com/nova/roleplay/NovaHttpPlugin.java
+index 69f8cea..54ef51c 100644
+--- a/mobile/android/app/src/main/java/com/nova/roleplay/NovaHttpPlugin.java
++++ b/mobile/android/app/src/main/java/com/nova/roleplay/NovaHttpPlugin.java
+@@ -35,9 +35,19 @@ public class NovaHttpPlugin extends Plugin {
+     /* cancelled before or while the connection opened */
+     private final Set<String> cancelled = ConcurrentHashMap.newKeySet();
+ 
++    /* Remote providers require HTTPS; plain HTTP is allowed only to this
++       device itself (loopback), for local provider servers such as AIS
++       Companion on 127.0.0.1. Nova Bridge traffic never comes through here. */
++    static boolean loopback(String host) {
++        return "localhost".equals(host) || "::1".equals(host) || "[::1]".equals(host)
++                || (host != null && host.matches("127\\.\\d+\\.\\d+\\.\\d+"));
++    }
++
+     static HttpURLConnection providerConnection(URL endpoint) throws java.io.IOException {
+-        if (!"https".equals(endpoint.getProtocol()) || endpoint.getUserInfo() != null) {
+-            throw new IllegalArgumentException("Native providers require HTTPS.");
++        boolean https = "https".equals(endpoint.getProtocol());
++        boolean loopbackHttp = "http".equals(endpoint.getProtocol()) && loopback(endpoint.getHost());
++        if ((!https && !loopbackHttp) || endpoint.getUserInfo() != null) {
++            throw new IllegalArgumentException("Native providers require HTTPS (HTTP only on loopback).");
+         }
+         HttpURLConnection conn = (HttpURLConnection) endpoint.openConnection();
+         conn.setInstanceFollowRedirects(false);
+diff --git a/mobile/android/app/src/main/res/values/strings.xml b/mobile/android/app/src/main/res/values/strings.xml
+index d4fd99f..a561082 100644
+--- a/mobile/android/app/src/main/res/values/strings.xml
++++ b/mobile/android/app/src/main/res/values/strings.xml
+@@ -1,7 +1,7 @@
+ <?xml version='1.0' encoding='utf-8'?>
+ <resources>
+-    <string name="app_name">Nova</string>
+-    <string name="title_activity_main">Nova</string>
+-    <string name="package_name">com.nova.roleplay</string>
+-    <string name="custom_url_scheme">com.nova.roleplay</string>
++    <string name="app_name">Nova Fix</string>
++    <string name="title_activity_main">Nova Fix</string>
++    <string name="package_name">com.nova.roleplay.fix</string>
++    <string name="custom_url_scheme">com.nova.roleplay.fix</string>
+ </resources>
+diff --git a/package.json b/package.json
+index dbc59ec..469fe41 100644
+--- a/package.json
++++ b/package.json
+@@ -1,7 +1,7 @@
+ {
+   "name": "nova",
+   "private": true,
+-  "version": "2.0.0",
++  "version": "2.0.0-corsfix3",
+   "type": "module",
+   "scripts": {
+     "dev": "vite",
+diff --git a/src/components/AiFill.jsx b/src/components/AiFill.jsx
+index 674081b..2956b56 100644
+--- a/src/components/AiFill.jsx
++++ b/src/components/AiFill.jsx
+@@ -5,10 +5,10 @@ import { useLocalServers } from "./LocalServer.jsx";
+ import { ModelPicker } from "./models.jsx";
+ import { AccBtn, Block, Button, Field, Modal, Row, Segmented, TextArea, ToggleRow } from "./ui.jsx";
+ import { activity, activityModelLabel, cancelActivity, dismissActivity, runActivity, updateActivityResult, takeActivityOpen, takeActivityResult, useActivity, useActivityFocus } from "../lib/activity.js";
+-import { completeJson, hasKey, writerModelOf, writerModelPatch } from "../lib/api.js";
++import { completeJson, completeText, hasKey, writerModelOf, writerModelPatch } from "../lib/api.js";
+ import { undoToast } from "../lib/toast.js";
+ import { cardChecks } from "../lib/cardChecks.js";
+-import { AI_SCHEMAS, DEFAULT_STUDIO_PROMPT, STUDIO_PROMPTS, cardJobOf, fieldOf, resultFill, writeCard } from "../lib/cardStudio.js";
++import { AI_SCHEMAS, DEFAULT_STUDIO_PROMPT, STUDIO_PROMPTS, cardJobOf, fieldOf, resultFill, translateCard, writeCard } from "../lib/cardStudio.js";
+ 
+ /* The engine (schemas, prompts, coercion) lives in lib/cardStudio.js. */
+ export { AI_SCHEMAS, cardJobOf, cardSystem, cardUser } from "../lib/cardStudio.js";
+@@ -55,6 +55,10 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+   const questionJob = useActivity((jobs) => jobs.findLast((j) => cardJobOf(j, kind, itemId) && j.result?.questions));
+   const pending = questionJob?.result;
+   const [part, setPart] = useState(null);
++  /* faithful translation: an extra mode, off unless chosen; the creative
++     whole-card write above stays the default and is untouched */
++  const [translate, setTranslate] = useState(false);
++  const [additionField, setAdditionField] = useState(() => (fieldOf(schema, "scenario") ? "scenario" : "description"));
+   const [reasoning, setReasoning] = useState("");
+   const [showReasoning, setShowReasoning] = useState(false);
+   const [showModel, setShowModel] = useState(false);
+@@ -98,7 +102,10 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+     setPart(null);
+     setWarn(crowded(kind, values));
+     const missing = result.missing?.map((k) => fieldOf(schema, k)?.label).filter(Boolean);
+-    const what = missing?.length ? `Draft filled · missing ${missing.join(", ")}` : key ? `${fieldOf(schema, key)?.label || "Part"} rewritten` : "Card written";
++    const untranslated = result.untranslated?.map((k) => fieldOf(schema, k)?.label).filter(Boolean);
++    const what = untranslated?.length ? `Translated · kept untranslated: ${untranslated.join(", ")}`
++      : result.translated ? "Card translated"
++      : missing?.length ? `Draft filled · missing ${missing.join(", ")}` : key ? `${fieldOf(schema, key)?.label || "Part"} rewritten` : "Card written";
+     undoToast(what, () => { if (typeof restore === "function") restore(); setWarn(false); });
+   };
+   useEffect(() => {
+@@ -142,12 +149,13 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+     const snapshot = pending ? {
+       ...pending.snapshot, interview: false,
+       clarifications: pending.questions.map((question, i) => ({ question, answer: pending.answers[i]?.trim() || "" })),
+-    } : { brief, current, part: field?.key || null, prompt: custom ? promptText : STUDIO_PROMPTS[promptMode], interview };
++    } : translate && current ? { translate: true, current, instruction: brief, additionField }
++      : { brief, current, part: field?.key || null, prompt: custom ? promptText : STUDIO_PROMPTS[promptMode], interview };
+     try {
+       await runActivity({
+         kind: "Card Studio · " + schema.label, owner: { cardKind: kind, itemId: itemId || null },
+         dedupeKey: `card:${kind}:${itemId || "new"}`, model: activityModelLabel(settings, writer),
+-        phase: snapshot.interview ? "Reading the brief" : snapshot.part ? `Rewriting ${fieldOf(schema, snapshot.part).label.toLowerCase()}` : "Writing the card",
++        phase: snapshot.translate ? "Translating…" : snapshot.interview ? "Reading the brief" : snapshot.part ? `Rewriting ${fieldOf(schema, snapshot.part).label.toLowerCase()}` : "Writing the card",
+       }, async (h) => {
+         watched.current.add(h.id);
+         let phase = null;
+@@ -156,7 +164,20 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+           onReasoning: (t) => { if (phase) h.phase(phase); setReasoning((r) => r + t); },
+           onProgress: () => { if (phase) h.phase(phase); },
+         });
+-        const out = await writeCard({ kind, ...snapshot, ask, signal: h.signal, onPhase: (p) => { phase = p; h.phase(p); } });
++        /* faithful translation asks for plain text only: a JSON contract
++           around Janitor HTML and long fields is where it used to break */
++        const askText = async (system, user) => {
++          const out = await completeText({
++            settings, system, user, signal: h.signal, activity: h, maxTokens: 4000,
++            onReasoning: (t) => { if (phase) h.phase(phase); setReasoning((r) => r + t); },
++            onProgress: () => { if (phase) h.phase(phase); },
++          });
++          return typeof out === "string" ? out : out?.text || "";
++        };
++        const onPhase = (p) => { phase = p; h.phase(p); };
++        const out = snapshot.translate
++          ? { translated: true, ...(await translateCard({ kind, current: snapshot.current, instruction: snapshot.instruction, additionField: snapshot.additionField, ask: askText, signal: h.signal, onPhase })) }
++          : await writeCard({ kind, ...snapshot, ask, signal: h.signal, onPhase });
+         h.signal.throwIfAborted();
+         /* an older finished result for this card is superseded */
+         for (const previous of activity.get()) {
+@@ -220,12 +241,13 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+                   {!running && <Button type="button" onClick={() => takeActivityResult(questionJob.id)}>Discard interview</Button>}
+                 </div>
+               ) : <>
+-                <Field label={current ? "What to change" : `Your ${label}, in your own words`}>
++                <Field label={translate && current ? "Optional addition" : current ? "What to change" : `Your ${label}, in your own words`}>
+                   <TextArea
+                     rows={current ? 3 : 5}
+                     value={brief}
+                     onChange={(e) => setBrief(e.target.value)}
+-                    placeholder={current ? (field ? `How should the ${field.label.toLowerCase()} change? (optional)` : "Darker, give her a brother, more openings… (optional)") : schema.placeholder}
++                    placeholder={translate && current ? "Leave empty for a faithful translation of every field. Or ask for one addition, applied only in the field chosen below — e.g. ضيف سيناريو جديد"
++                      : current ? (field ? `How should the ${field.label.toLowerCase()} change? (optional)` : "Darker, give her a brother, more openings… (optional)") : schema.placeholder}
+                   />
+                 </Field>
+ 
+@@ -242,7 +264,27 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+                   </div>
+                 )}
+ 
+-                {current && (
++                {current && translate && (
++                  <div className="space-y-1.5">
++                    <p className="nv-label">Addition goes to</p>
++                    <div role="radiogroup" aria-label="Field the addition goes to" className="flex flex-wrap gap-1.5">
++                      {schema.fields.filter((f) => !f.list && !f.entries).map((f) => {
++                        const on = additionField === f.key;
++                        return (
++                          <Button key={f.key} type="button" size="sm" selected={on} role="radio" aria-checked={on}
++                            data-on={on ? "1" : undefined} onClick={() => setAdditionField(f.key)}>
++                            {f.label}
++                          </Button>
++                        );
++                      })}
++                    </div>
++                    <p className="text-[13px] text-[var(--nv-muted)] leading-relaxed">
++                      Every field is translated as it is — nothing skipped, shortened or added. Empty fields stay empty.
++                    </p>
++                  </div>
++                )}
++
++                {current && !translate && (
+                   <div className="space-y-1.5">
+                     <p className="nv-label">Part</p>
+                     <div role="radiogroup" aria-label="Part to write" className="flex flex-wrap gap-1.5">
+@@ -269,6 +311,11 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+ 
+                 <Block>
+                   <Row label="Written by" value={activityModelLabel(settings, writer)} onClick={() => setShowModel(true)} />
++                  {current && (
++                    <ToggleRow title="Faithful translation" sub="Translates every field into Arabic as it is, one field at a time. Nothing skipped or added."
++                      on={translate} onClick={() => setTranslate(!translate)} />
++                  )}
++                  {!translate && <>
+                   <ToggleRow title="Interview questions" sub="It asks a few questions before it writes."
+                     on={interview} onClick={() => { setInterview(!interview); store({ interview: !interview }); }} />
+                   <div className="nv-set-pad">
+@@ -294,6 +341,7 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+                     {fileError && <p role="alert" className="nv-form-error">{fileError}</p>}
+                   </>}
+                   </div>
++                  </>}
+                 </Block>
+               </>}
+ 
+@@ -323,13 +371,13 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+                 </div>
+               ) : (
+                 <AccBtn
+-                  disabled={noKey || (!pending && ((!current && !brief.trim()) || (custom && !promptText.trim())))}
++                  disabled={noKey || (!pending && !translate && ((!current && !brief.trim()) || (custom && !promptText.trim())))}
+                   onClick={write}
+                   size="lg"
+                   icon={Wand2}
+                   className="w-full"
+                 >
+-                  {pending ? "Finish card" : current ? (field ? `Rewrite ${field.label.toLowerCase()}` : "Rewrite") : `Write the ${label}`}
++                  {pending ? "Finish card" : translate && current ? "Translate faithfully" : current ? (field ? `Rewrite ${field.label.toLowerCase()}` : "Rewrite") : `Write the ${label}`}
+                 </AccBtn>
+               )}
+ 
+diff --git a/src/components/forms.jsx b/src/components/forms.jsx
+index 1f436c8..3c21954 100644
+--- a/src/components/forms.jsx
++++ b/src/components/forms.jsx
+@@ -16,6 +16,36 @@ import { calculateCardTokens, formatTokens } from "../lib/tokens.js";
+ 
+ import { DESCRIPTION, PERSONALITY, dialogueEntries, dialogueText, profileSections, profileText, strings } from "../lib/characterTemplate.js";
+ import { EntryList, ProfileFields } from "./CharacterProfile.jsx";
++import { hasHtml, htmlToStructured, structuredToHtml } from "../lib/janitor.js";
++import { cardPreviewHtml } from "../lib/html.js";
++
++/* A Janitor description/notes field: the author's design (images, colours,
++   links) shown formatted in a sanitised preview, never as raw HTML in the
++   edit box. Editing works on the structured plain text (⟦IMG0⟧ stands for
++   a picture) and rebuilds clean HTML, so the original design survives. */
++function HtmlField({ label, ai, value, onChange, hint }) {
++  const [editing, setEditing] = useState(false);
++  const prepared = useMemo(() => htmlToStructured(value || ""), [value]);
++  const preview = useMemo(() => cardPreviewHtml(value || ""), [value]);
++  if (!hasHtml(value)) {
++    return <TextField label={label} ai={ai} rows={8} value={value || ""} onChange={onChange} hint={hint} />;
++  }
++  return (
++    <div className="min-w-0">
++      <FieldHead label={label} name={label} text={prepared.text} ai={ai} />
++      {preview
++        ? <div className="nv-card-html" dir="auto" dangerouslySetInnerHTML={{ __html: preview }} />
++        : <div className="nv-card-html" dir="auto">{prepared.text}</div>}
++      <Block>
++        <ToggleRow title="Edit text" sub="Plain structured text; pictures and links keep their places" on={editing} onClick={() => setEditing(!editing)} />
++      </Block>
++      {editing && (
++        <TextField label={`${label} text`} rows={8} value={prepared.text}
++          onChange={(t) => onChange(structuredToHtml(t, prepared))} hint={hint} />
++      )}
++    </div>
++  );
++}
+ 
+ /* the first words of a text, for its row */
+ const firstWords = (text) => String(text || "").replace(/[*_#>`]/g, "").replace(/\s+/g, " ").trim().slice(0, 140);
+@@ -229,7 +259,9 @@ export function CharacterForm({ initial, settings, onSave, onSettings, onClose }
+     { id: "about", title: "About", body: <>
+       {advanced
+         ? <ProfileFields fields={DESCRIPTION} value={f.description} onChange={(v) => set("description", v)} />
+-        : <TextField label="Description" ai="description" rows={8} value={description} onChange={(v) => set("description", v)}
++        : hasHtml(description)
++          ? <HtmlField label="Description" ai="description" value={description} onChange={(v) => set("description", v)} />
++          : <TextField label="Description" ai="description" rows={8} value={description} onChange={(v) => set("description", v)}
+             placeholder="How they look, their past, their habits, the way they speak" />}
+       <Block>
+         <ToggleRow title="Advanced" sub="Description, personality and example talk as separate fields" on={advanced} onClick={() => setAdvanced(!advanced)} />
+@@ -273,7 +305,10 @@ export function CharacterForm({ initial, settings, onSave, onSettings, onClose }
+     { id: "lorebook", title: "Lorebook", note: book || null, body:
+       <BookRow book={f.lorebook} onOpen={() => setEditBook(true)} /> },
+     { id: "notes", title: "Notes", body:
+-      <TextField label="About this card" ai="creatorNotes" rows={5} value={f.creatorNotes || ""} onChange={(v) => set("creatorNotes", v)}
++      hasHtml(f.creatorNotes)
++        ? <HtmlField label="About this card" ai="creatorNotes" value={f.creatorNotes} onChange={(v) => set("creatorNotes", v)}
++            hint="Shown to you, never sent to the model." />
++        : <TextField label="About this card" ai="creatorNotes" rows={5} value={f.creatorNotes || ""} onChange={(v) => set("creatorNotes", v)}
+         placeholder="For whoever plays this card" hint="Shown to you, never sent to the model." /> },
+     { id: "look", title: "Look", body: <>
+       <ThemeSection theme={f.theme} onChange={(t) => set("theme", t)} />
+diff --git a/src/components/ui.jsx b/src/components/ui.jsx
+index ad55989..504456c 100644
+--- a/src/components/ui.jsx
++++ b/src/components/ui.jsx
+@@ -352,7 +352,7 @@ export function useBackLayer(onBack, el) {
+    dialog, which a stray tap used to dismiss before it was even read) */
+ /* `dirty`: it holds something typed and not saved. Every way out but its own
+    buttons (arrow, X, scrim, Escape, back, edge swipe) then asks first. */
+-export function Modal({ title, onClose, children, wide = false, screen = false, fill = false, fixed = false, action, scrimCloses = true, popup = false, menu = false, footer, head, dirty = false }) {
++export function Modal({ title, onClose, children, wide = false, screen = false, fill = false, fixed = false, action, scrimCloses = true, popup = false, menu = false, footer, head, dirty = false, portal = false }) {
+   const self = useRef({});
+   const previousFocus = useRef(null);
+   const parent = useContext(ModalParent);
+@@ -518,7 +518,7 @@ export function Modal({ title, onClose, children, wide = false, screen = false,
+   ) : (
+     /* Every sheet is a centred pop-up, on a phone too: no bottom sheet, no
+        drag handle. Its body is the only scroller; `footer` stays in view. */
+-    <div className="nv-kb nv-safe-x fixed inset-0 z-50 flex items-center justify-center p-4" style={{ paddingTop: "max(1rem, var(--sa-t))", paddingBottom: "max(1rem, var(--sa-b), calc(var(--kb, 0px) / var(--nv-ui-scale)))" }}>
++    <div className="nv-kb nv-safe-x nv-modal-host fixed inset-0 z-50 flex items-center justify-center p-4" style={{ paddingTop: "max(1rem, var(--sa-t))", paddingBottom: "max(1rem, var(--sa-b), calc(var(--kb, 0px) / var(--nv-ui-scale)))" }}>
+       <div className="nv-scrim nv-fade absolute inset-0" data-closing={c} style={{ background: "var(--nv-scrim)" }} onClick={scrimCloses ? shut : undefined} />
+       <div
+         ref={sheetRef}
+@@ -556,7 +556,11 @@ export function Modal({ title, onClose, children, wide = false, screen = false,
+       </Modal>
+     )}
+   </Dismiss.Provider></ModalParent.Provider>;
+-  if (nested && typeof document !== "undefined") {
++  /* Every modal renders at the root, never inside the scrolled page it
++     was opened from: an ancestor's scroll, transform or zoom could carry
++     the fixed surface off the screen (Chub's Filter and card details
++     escaped above/below the viewport from a scrolled list). */
++  if (typeof document !== "undefined") {
+     return createPortal(out, document.querySelector(".nv-root") || document.body);
+   }
+   return out;
+@@ -636,7 +640,7 @@ function Anchored({ place, onClose, children, width, title, menu = false }) {
+   return createPortal(
+     <Dismiss.Provider value={(after) => close(after)}>
+       <div
+-        ref={catcher} className="fixed inset-0 z-50" data-motion-hold=""
++        ref={catcher} className="nv-modal-host fixed inset-0 z-50" data-motion-hold=""
+         onPointerDown={(e) => { e.stopPropagation(); if (e.target === e.currentTarget) close(); }}
+         onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); if (e.target === e.currentTarget) close(); }}
+         onClick={(e) => e.stopPropagation()}
+diff --git a/src/lib/api.js b/src/lib/api.js
+index a39f524..11d0f4d 100644
+--- a/src/lib/api.js
++++ b/src/lib/api.js
+@@ -1,4 +1,6 @@
+-import { providerFetch, checkProviderUrl, localHost, ProviderAddressError } from "./providerTransport.js";
++import { providerFetch, checkProviderUrl, localHost, needsNative, nativeAvailable, nativeFetch, ProviderAddressError } from "./providerTransport.js";
++
++export { needsNative };
+ import { NON_CHAT } from "./models.js";
+ import { ModelJsonError, parseModelJson, repairJsonRequest } from "./json.js";
+ import { PROVIDERS, activeProvider, bridgeTrusted, isLocalProvider, presetOf } from "./providers.js";
+@@ -273,93 +275,12 @@ export function endpointFor(settings) {
+ 
+ /* ---------- services that refuse web pages ----------
+ 
+-   A service marked `cors: false` sends no CORS headers, so the WebView blocks
+-   every request to it and it fails exactly like a dropped connection. In the
+-   Android app those requests go native, where the browser's cross-origin
+-   rules do not apply: through Nova's own NovaHttp plugin, which streams the
+-   reply and can be stopped, or, in a build without it, through Capacitor's
+-   native HTTP, which hands the body back whole. The SSE parsing reads either
+-   the same way. Everything else, and every request in a plain browser, is an
+-   ordinary fetch. */
+-const NO_CORS_HOSTS = new Set(
+-  PROVIDERS.filter((p) => p.cors === false).map((p) => new URL(p.base).hostname),
+-);
+-
+-export function needsNative(url) {
+-  let host = "";
+-  try { host = new URL(url).hostname; } catch { return false; }
+-  return NO_CORS_HOSTS.has(host);
+-}
+-
+-function nativePlugins() {
+-  const cap = globalThis.window?.Capacitor;
+-  return cap?.isNativePlatform?.() ? cap.Plugins || null : null;
+-}
+-
++   Remote HTTPS provider requests go native on Android (see
++   providerTransport.js): a service with no CORS headers on its actual
++   response is blocked by the WebView, and custom endpoints cannot be
++   allow-listed in advance. Local servers and Nova Bridge stay on fetch. */
+ const abortError = () => new DOMException("Aborted", "AbortError");
+ const NULL_BODY = new Set([101, 204, 205, 304]);
+-let streamIds = 0;
+-
+-/* A real streamed Response from NovaHttpPlugin. The plugin resolves once the
+-   status and headers are in, then sends the body as "chunk" events (whole
+-   lines, newlines kept) and finishes with "end" or "error". Listeners go in
+-   before the request starts so no early chunk is missed; Stop disconnects
+-   the native connection. */
+-async function nativeStream(plugin, url, init) {
+-  const { signal } = init;
+-  if (signal?.aborted) throw abortError();
+-  const id = `${Date.now().toString(36)}-${++streamIds}`;
+-  const encoder = new TextEncoder();
+-  const cancel = () => Promise.resolve(plugin.cancel({ id })).catch(() => {});
+-  let controller;
+-  let finished = false;
+-  let rejectHead;
+-  const headAborted = new Promise((_, reject) => { rejectHead = reject; });
+-  headAborted.catch(() => {});
+-
+-  const finish = (last) => {
+-    if (finished) return;
+-    finished = true;
+-    signal?.removeEventListener("abort", onAbort);
+-    for (const l of listeners) Promise.resolve(l).then((h) => h?.remove?.()).catch(() => {});
+-    try { last?.(); } catch {}
+-  };
+-  const onAbort = () => {
+-    cancel();
+-    rejectHead(abortError());
+-    finish(() => controller.error(abortError()));
+-  };
+-
+-  const body = new ReadableStream({
+-    start(c) { controller = c; },
+-    cancel() { if (!finished) { cancel(); finish(); } },
+-  });
+-  const listeners = [
+-    plugin.addListener("chunk", (e) => { if (e?.id === id && !finished) controller.enqueue(encoder.encode(e.text ?? "")); }),
+-    plugin.addListener("end", (e) => { if (e?.id === id) finish(() => controller.close()); }),
+-    plugin.addListener("error", (e) => {
+-      if (e?.id === id) finish(() => controller.error(new TypeError(e.message || "Network request failed")));
+-    }),
+-  ];
+-  await Promise.all(listeners);
+-  signal?.addEventListener("abort", onAbort, { once: true });
+-  if (signal?.aborted) { onAbort(); throw abortError(); }
+-
+-  let head;
+-  try {
+-    head = await Promise.race([
+-      plugin.stream({ id, url, method: init.method || "GET", headers: Object.fromEntries(new Headers(init.headers || {})), body: init.body ?? null }),
+-      headAborted,
+-    ]);
+-  } catch (e) {
+-    finish();
+-    if (e?.name === "AbortError" || signal?.aborted) throw abortError();
+-    /* shaped like fetch's own failure, so callers word it the same way */
+-    throw new TypeError(e?.message || "Network request failed");
+-  }
+-  const status = Number(head?.status) || 0;
+-  return new Response(NULL_BODY.has(status) ? null : body, { status, headers: head?.headers || {} });
+-}
+ 
+ /* fetch cannot tell how much of a request body has gone; an upload that
+    wants to show it (Sync's Send) goes by XMLHttpRequest instead, shaped like
+@@ -392,38 +313,12 @@ function xhrFetch(url, { method = "GET", headers = {}, body = null, signal, onUp
+ 
+ export async function send(url, init = {}) {
+   checkProviderUrl(url);
+-  const plugins = needsNative(url) && nativePlugins();
+-  if (!plugins && init.onUploadProgress && typeof XMLHttpRequest === "function") return xhrFetch(url, init);
+-  if (!plugins) return fetch(url, { ...init, redirect: "error" });
+-  if (plugins.NovaHttp && (init.body == null || typeof init.body === "string")) {
+-    return nativeStream(plugins.NovaHttp, url, init);
+-  }
+-  const http = plugins.CapacitorHttp;
+-  if (!http) return fetch(url, { ...init, redirect: "error" });
+-
+-  const { signal } = init;
+-  if (signal?.aborted) throw abortError();
+-  /* Capacitor's JSON body handling for string data differs between versions,
+-     so a JSON string still goes over as the object; anything else as is. */
+-  let data = init.body ?? undefined;
+-  if (typeof data === "string" && /json/i.test(new Headers(init.headers || {}).get("content-type") || "")) {
+-    try { data = JSON.parse(data); } catch {}
++  if (needsNative(url) && nativeAvailable()) {
++    const res = await nativeFetch(url, init);
++    if (res) return res;
+   }
+-  const request = http.request({
+-    url,
+-    method: init.method || "GET",
+-    headers: init.headers || {},
+-    data,
+-    responseType: "text",
+-    disableRedirects: true,
+-  });
+-  /* native HTTP cannot be cancelled; a stopped reply just stops waiting */
+-  const aborted = new Promise((_, reject) => {
+-    signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+-  });
+-  const r = await Promise.race([request, aborted]);
+-  const body = typeof r.data === "string" ? r.data : JSON.stringify(r.data ?? "");
+-  return new Response(body, { status: r.status, headers: r.headers || {} });
++  if (init.onUploadProgress && typeof XMLHttpRequest === "function") return xhrFetch(url, init);
++  return fetch(url, { ...init, redirect: "error" });
+ }
+ 
+ /* A request to the active provider. Nova Bridge moves when the router gives
+diff --git a/src/lib/cardStudio.js b/src/lib/cardStudio.js
+index 5ba112e..0cdcf5a 100644
+--- a/src/lib/cardStudio.js
++++ b/src/lib/cardStudio.js
+@@ -1,6 +1,7 @@
+ /* Card Studio uses the selected writing prompt with the schema of the open form. */
+ import { DESCRIPTION, PERSONALITY, dialogueText, profileText, strings } from "./characterTemplate.js";
+ import { ModelJsonError, parseModelJson, repairJsonRequest, stripThinking } from "./json.js";
++import { hasHtml, htmlToStructured, isFakeGreeting, isRefusal, realNameOf, structuredToHtml } from "./janitor.js";
+ 
+ /* ---------- card shapes ----------
+ 
+@@ -302,6 +303,235 @@ export async function writeCard({ kind, brief = "", current = null, part = null,
+   return { card, missing };
+ }
+ 
++/* ---------- faithful translation (Nova Fix) ----------
++
++   An extra mode beside the creative whole-card write, never a replacement.
++   Plain text only, never a JSON contract: Janitor HTML full of quotes and
++   long explicit fields broke the JSON wrapper, so fields failed and kept
++   their originals. Every non-empty field is translated on its own request
++   in small chunks; HTML is cleaned to structured text first (images and
++   links travel as placeholders, never to the model) and rebuilt as clean
++   formatted HTML after. Fields duplicated verbatim (Janitor's description
++   = creator notes, personality = system prompt) are translated once and
++   the same result copied to both places, so one copy cannot fail while
++   its twin succeeds, and a rate-limited bridge is asked half as much.
++   Tags go in one combined request. Placeholder greetings ("None", ".")
++   are dropped, never translated. A long descriptive title becomes the
++   tagline when the card states a real name plainly. Empty fields stay
++   empty; a non-empty original is never replaced by an empty or refused
++   result — retried once more simply, then kept and reported. */
++
++export const TRANSLATE_SYSTEM = [
++  "You translate one field of a roleplay character card into Arabic, faithfully and completely.",
++  "Translate everything in the source text. Skip nothing, shorten nothing, summarise nothing, and add nothing of your own.",
++  "Keep the original's structure: paragraphs, line breaks, lists, headings (##) and emphasis (**bold**, *italic*) stay where they are. Do not reorganise the text into template sections.",
++  "Write clear Arabic with no ambiguity and no vague or poetic phrasing. Where the original is classic, casual, everyday-life language, keep that natural everyday tone in Arabic. Keep the original's tone and register throughout.",
++  "Names, numbers and macros such as {{user}} and {{char}} stay exactly as they are.",
++  "Placeholders such as ⟦IMG0⟧, ⟦LINK0⟧…⟦/LINK0⟧ and ⟦COLOR0⟧…⟦/COLOR0⟧ stand for images, links and colours: keep each one exactly as written, in its original position.",
++  "Return the translated text only, as plain text. No JSON, no code fences, no explanations, no preamble.",
++].join("\n");
++
++const TRANSLATE_SYSTEM_SIMPLE = [
++  "Translate the following text into clear, natural Arabic, completely and faithfully.",
++  "Keep paragraphs, headings, emphasis, names, numbers and {{user}}/{{char}} macros as they are.",
++  "Keep placeholders such as ⟦IMG0⟧ exactly as written.",
++  "Return only the translation, as plain text.",
++].join("\n");
++
++const ADDITION_SYSTEM = [
++  "You write one addition for one field of a roleplay character card, in Arabic.",
++  "Write only the new text the user asked to add. Do not repeat, rewrite or summarise the field's existing text.",
++  "Write clear Arabic with no ambiguity and no vague or poetic phrasing: classic, casual, natural everyday-life language, matching the tone of the existing field.",
++  "Names, numbers and macros such as {{user}} and {{char}} stay exactly as they are.",
++  "Return the new text only, as plain text. No JSON, no explanations.",
++].join("\n");
++
++const CHUNK_LIMIT = 2000;
++
++/* split into chunks at paragraph/line boundaries, keeping the separator */
++export function chunkText(text, limit = CHUNK_LIMIT) {
++  if (text.length <= limit) return [{ text, sep: "" }];
++  const parts = [];
++  let rest = text;
++  while (rest.length > limit) {
++    let cut = rest.lastIndexOf("\n\n", limit);
++    if (cut < limit / 2) cut = rest.lastIndexOf("\n", limit);
++    if (cut < limit / 2) cut = rest.lastIndexOf(" ", limit);
++    if (cut <= 0) cut = limit;
++    const sep = rest.slice(cut).match(/^\s+/)?.[0] || "";
++    parts.push({ text: rest.slice(0, cut), sep });
++    rest = rest.slice(cut + sep.length);
++  }
++  if (rest) parts.push({ text: rest, sep: "" });
++  return parts;
++}
++
++/* every translatable string in the card, with where it lives. Section
++   objects (the form's description/personality shape) are walked key by
++   key — a plain object field must never be silently skipped, which is
++   how Janitor descriptions stayed English while their notes translated. */
++function translateUnits(schema, card) {
++  const units = [];
++  const add = (field, label, text, set) => {
++    if (typeof text === "string" && text.trim()) units.push({ field: field.key, label, text, set });
++  };
++  const walk = (field, label, value, set) => {
++    if (typeof value === "string") add(field, label, value, set);
++    else if (Array.isArray(value)) value.forEach((item, i) => walk(field, label, item, (t) => { value[i] = t; }));
++    else if (value && typeof value === "object") {
++      for (const key of Object.keys(value)) walk(field, label, value[key], (t) => { value[key] = t; });
++    }
++  };
++  for (const field of schema.fields) {
++    if (field.key === "tags") continue; /* one combined request, below */
++    walk(field, field.label, card[field.key], (t) => { card[field.key] = t; });
++  }
++  return units;
++}
++
++/* kept for compatibility: images are now protected inside htmlToStructured */
++export function protectImages(text) {
++  const images = [];
++  const masked = String(text || "").replace(/<img\b[^>]*>/gi, (tag) => {
++    images.push(tag);
++    return `⟦IMG${images.length - 1}⟧`;
++  });
++  return { masked, images };
++}
++
++export function restoreImages(text, images) {
++  let out = text;
++  images.forEach(([i, tag]) => {
++    const token = `⟦IMG${i}⟧`;
++    if (out.includes(token)) out = out.split(token).join(tag);
++    else out = `${out.replace(/\s+$/, "")}\n${tag}`;
++  });
++  return out;
++}
++
++const plainOf = (out) => {
++  const t = typeof out === "string" ? out : out?.text ?? out?.translated ?? out?.addition;
++  if (typeof t !== "string") return null;
++  const cleaned = t.replace(/^```(?:\w+)?\n?/, "").replace(/\n?```$/, "").trim();
++  return cleaned && !isRefusal(cleaned) ? cleaned : null;
++};
++
++const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
++
++/* `ask(system, user)` is a plain-text transport (completeText): it resolves
++   to the reply text or { text }. Returns { card, untranslated: [fieldKeys] }. */
++export async function translateCard({ kind, current, instruction = "", additionField = null, ask, onPhase, signal, retryDelayMs = 1500 }) {
++  const schema = AI_SCHEMAS[kind];
++  if (!schema) throw new Error("Unknown card kind.");
++  const card = fullCard(kind, JSON.parse(JSON.stringify(current || {})));
++  const untranslated = [];
++  const mark = (key) => { if (!untranslated.includes(key)) untranslated.push(key); };
++  let successes = 0;
++
++  /* Janitor housekeeping before anything is sent: placeholder greetings
++     out, and a long descriptive title demoted to tagline when the card
++     states a real name plainly (the name itself is then translated). */
++  if (Array.isArray(card.greetings)) {
++    card.greetings = card.greetings.filter((g) => !isFakeGreeting(typeof g === "string" ? g : g?.text));
++  }
++  const real = kind === "characters" ? realNameOf({ ...card, personality: typeof card.personality === "string" ? card.personality : JSON.stringify(card.personality || "") }) : null;
++  if (real) {
++    if (!String(card.tagline || "").trim()) card.tagline = real.tagline;
++    card.name = real.name;
++  }
++
++  const askOnce = async (system, user) => {
++    try {
++      return plainOf(await ask(system, user));
++    } catch (e) {
++      if (e?.name === "AbortError") throw e;
++      if (!successes) throw e; /* a dead endpoint fails fast, not field by field */
++      return null;
++    }
++  };
++  /* one request, retried once with the simpler prompt after a short delay
++     (rate limits on the AIS bridge need the pause, not a hammer) */
++  const askField = async (system, user, simpleUser) => {
++    let text = await askOnce(system, user);
++    if (!text) {
++      if (retryDelayMs) await sleep(retryDelayMs);
++      signal?.throwIfAborted?.();
++      text = await askOnce(TRANSLATE_SYSTEM_SIMPLE, simpleUser || user);
++    }
++    if (text) successes += 1;
++    return text;
++  };
++
++  /* identical texts are one job with several homes */
++  const groups = new Map();
++  for (const unit of translateUnits(schema, card)) {
++    if (!groups.has(unit.text)) groups.set(unit.text, { ...unit, sets: [unit.set], fields: [unit.field] });
++    else {
++      const g = groups.get(unit.text);
++      g.sets.push(unit.set);
++      if (!g.fields.includes(unit.field)) g.fields.push(unit.field);
++    }
++  }
++
++  for (const group of groups.values()) {
++    signal?.throwIfAborted?.();
++    const html = hasHtml(group.text);
++    const prepared = html ? htmlToStructured(group.text) : { text: group.text, images: [], links: [], colors: [] };
++    const chunks = chunkText(prepared.text);
++    const done = [];
++    let failed = false;
++    for (const [i, chunk] of chunks.entries()) {
++      onPhase?.(`Translating ${group.label.toLowerCase()}${chunks.length > 1 ? ` (${i + 1}/${chunks.length})` : ""}…`);
++      const user = `Field: ${group.label} (${group.field})\nTranslate this text completely, skipping nothing:\n<source>\n${chunk.text}\n</source>`;
++      const text = await askField(TRANSLATE_SYSTEM, user, `Translate completely:\n${chunk.text}`);
++      if (!text) { failed = true; done.push(chunk.text); }
++      else done.push(text);
++      done[done.length - 1] += chunk.sep;
++    }
++    if (failed) {
++      /* the original stays whole in every home; nothing half-translated */
++      group.fields.forEach(mark);
++      continue;
++    }
++    const joined = done.join("");
++    const result = html ? structuredToHtml(joined, prepared) : joined;
++    for (const set of group.sets) set(result);
++  }
++
++  /* tags: one combined request, line for line, emoji and order kept */
++  const tags = Array.isArray(card.tags) ? card.tags : [];
++  const tagIndexes = tags.map((t, i) => [t, i]).filter(([t]) => typeof t === "string" && t.trim());
++  if (tagIndexes.length) {
++    signal?.throwIfAborted?.();
++    onPhase?.("Translating tags…");
++    const source = tagIndexes.map(([t]) => t.trim()).join("\n");
++    const user = `Field: Tags (tags)\nTranslate each tag on its own line into Arabic. Keep any emoji at the start of a line, keep the same number of lines in the same order, and return only the translated lines:\n<source>\n${source}\n</source>`;
++    const text = await askField(TRANSLATE_SYSTEM, user, `Translate each line into Arabic, same lines, same order, keep emoji:\n${source}`);
++    const lines = text ? text.split("\n").map((l) => l.trim()).filter(Boolean) : [];
++    if (lines.length === tagIndexes.length) tagIndexes.forEach(([, i], n) => { card.tags[i] = lines[n]; });
++    else mark("tags"); /* originals kept, reported */
++  }
++
++  const note = instruction.trim();
++  if (note && additionField && fieldOf(schema, additionField) && typeof card[additionField] === "string") {
++    signal?.throwIfAborted?.();
++    const field = fieldOf(schema, additionField);
++    onPhase?.(`Adding to ${field.label.toLowerCase()}…`);
++    const existing = card[additionField] || "";
++    const existingText = hasHtml(existing) ? htmlToStructured(existing).text : existing;
++    const user = [
++      `Field: ${field.label} (${field.key})`,
++      existingText.trim() ? `The field's current text (already translated; do not repeat it):\n<current>\n${existingText}\n</current>` : "The field is currently empty.",
++      `The user's addition, to apply inside this field only:\n<addition_request>\n${clean(note)}\n</addition_request>`,
++    ].join("\n\n");
++    const addition = await askField(ADDITION_SYSTEM, user, `Write this addition in Arabic, only the new text:\n${clean(note)}`);
++    if (!addition) mark(additionField);
++    else card[additionField] = existing.trim() ? `${existing.replace(/\s+$/, "")}\n\n${addition}` : addition;
++  }
++
++  return { card, untranslated };
++}
++
+ /* ---------- jobs ---------- */
+ 
+ /* A studio job belongs to one kind and one item: owner.itemId is the card
+diff --git a/src/lib/cards.js b/src/lib/cards.js
+index 210ce2d..32734d1 100644
+--- a/src/lib/cards.js
++++ b/src/lib/cards.js
+@@ -1,4 +1,5 @@
+ import { DEFAULT_THEME, greetingsOf } from "./data.js";
++import { isFakeGreeting, realNameOf } from "./janitor.js";
+ import { docsRoot } from "./platform.js";
+ import { readImage, uid } from "./util.js";
+ import { isVideo, videoStill } from "./video.js";
+@@ -200,16 +201,20 @@ function lorebookOf(f) {
+ export function characterFromCard(fields, avatar, source, background) {
+   const f = fields;
+   const lorebook = lorebookOf(f);
++  /* Janitor housekeeping: placeholder greetings ("None", ".") are not
++     openings, and a long descriptive title becomes the tagline when the
++     card states a real name plainly */
++  const real = realNameOf(f);
+   const greetings = [f.first_mes, ...f.alternate_greetings]
+     .map((t) => macros(t).trim())
+-    .filter(Boolean)
++    .filter((t) => t && !isFakeGreeting(t))
+     .map((text, i) => ({ id: uid(), label: f.greetingLabels?.[i] ?? (i === 0 ? "" : `Alternate ${i}`), text }));
+   return {
+     id: uid(),
+-    name: f.name.trim() || "Imported character",
++    name: real?.name || f.name.trim() || "Imported character",
+     description: macros(f.description).trim(),
+     scenario: macros(f.scenario).trim(),
+-    ...(f.tagline ? { tagline: f.tagline } : {}),
++    ...(f.tagline || real ? { tagline: f.tagline || real.tagline } : {}),
+     ...(f.characterVersion ? { characterVersion: f.characterVersion } : {}),
+     personality: macros(f.personality).trim(),
+     greetings,
+diff --git a/src/lib/html.js b/src/lib/html.js
+index 802330b..1423af7 100644
+--- a/src/lib/html.js
++++ b/src/lib/html.js
+@@ -220,3 +220,38 @@ function rulesId(rules) {
+   if (!id) ruleIds.set(rules, (id = nextRulesId++));
+   return id;
+ }
++
++/* A Janitor card's description as it was designed: images, colours,
++   links and headings kept, scripts and handlers stripped. Unlike a
++   chat bubble this is the card author's own showcase, so https images
++   and links are allowed; inline styles are cleaned to safe
++   declarations (colours, alignment, sizes) and nothing can load or
++   run beyond an image. Returns null where DOMPurify cannot run. */
++let cardPurify = null;
++export function cardPreviewHtml(text) {
++  if (!cardPurify) {
++    cardPurify = DOMPurify(typeof window !== "undefined" ? window : undefined);
++    cardPurify.addHook?.("afterSanitizeAttributes", (node) => {
++      if (node.hasAttribute?.("style")) {
++        const v = cleanDeclarations(noComments(node.getAttribute("style") || ""));
++        if (v) node.setAttribute("style", v); else node.removeAttribute("style");
++      }
++      if (node.tagName === "A") {
++        node.setAttribute("target", "_blank");
++        node.setAttribute("rel", "noopener noreferrer");
++      }
++      if (node.tagName === "IMG") {
++        node.setAttribute("loading", "lazy");
++        node.setAttribute("style", "max-width:100%;height:auto;border-radius:12px");
++      }
++    });
++  }
++  if (!cardPurify.isSupported) return null;
++  return cardPurify.sanitize(String(text || ""), {
++    ALLOWED_TAGS: ["p", "div", "span", "strong", "b", "em", "i", "u", "s", "br", "hr",
++      "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "blockquote", "a", "img", "small", "sub", "sup"],
++    ALLOWED_ATTR: ["style", "href", "src", "alt", "title"],
++    ALLOWED_URI_REGEXP: /^https:\/\//i,
++    FORCE_BODY: true,
++  });
++}
+diff --git a/src/lib/janitor.js b/src/lib/janitor.js
+new file mode 100644
+index 0000000..1f0c4d8
+--- /dev/null
++++ b/src/lib/janitor.js
+@@ -0,0 +1,154 @@
++/* JanitorAI card support (Nova Fix).
++   Janitor cards arrive with HTML descriptions (coloured spans, images,
++   links), fields duplicated verbatim (description = creator notes,
++   personality = system prompt), a long descriptive title instead of a
++   name, and placeholder alternate greetings ("None", "."). This module
++   detects that shape, turns the HTML into structured plain text the
++   model can translate without a JSON contract breaking around it, and
++   rebuilds clean formatted HTML afterwards. Images and links never
++   reach the model: they travel as placeholders and are restored in
++   position. */
++
++export const hasHtml = (t) => typeof t === "string" && /<\/?(p|div|span|strong|b|em|i|br|img|a|h[1-6]|ul|ol|li|font)\b[^>]*>/i.test(t);
++
++export const isFakeGreeting = (t) => {
++  const s = String(t || "").trim().toLowerCase();
++  return !s || s === "none" || s === "null" || s === "n/a" || /^[.\-–—*_]+$/.test(s);
++};
++
++const longTitle = (name) => {
++  const s = String(name || "").trim();
++  return s.length > 28 || s.split(/\s+/).filter(Boolean).length > 4;
++};
++
++/* A real name stated plainly in the card, never invented: a
++   "Character: Jenny Slop" line, a "<Jenny's Persona>" banner, or the
++   name standing alone under a cast heading. */
++export function realNameOf(card) {
++  const name = String(card?.name || "").trim();
++  if (!longTitle(name)) return null;
++  const hay = [card?.personality, card?.systemPrompt, card?.system_prompt, card?.description, card?.creatorNotes, card?.creator_notes]
++    .filter((v) => typeof v === "string").join("\n");
++  const clean = hay.replace(/<[^>]+>/g, "\n");
++  const patterns = [
++    /(?:^|\n)\s*>?\s*Character:\s*([A-Z][\p{L}'’.-]+(?:\s+[A-Z][\p{L}'’.-]+){0,3})\s*(?:\n|$)/u,
++    /<\s*([A-Z][\p{L}'’.-]+(?:\s+[A-Z][\p{L}'’.-]+){0,3})['’]s Persona\s*>/u,
++    /Meet the [^\n]*Cast[^\n]*\n+\s*([A-Z][\p{L}'’.-]+(?:\s+[A-Z][\p{L}'’.-]+){0,3})\s*\n/u,
++  ];
++  for (const re of patterns) {
++    const m = clean.match(re);
++    if (m && m[1].trim().length >= 2 && !longTitle(m[1])) return { name: m[1].trim(), tagline: name };
++  }
++  return null;
++}
++
++/* card in Nova's shape (description/creatorNotes/personality/systemPrompt,
++   greetings list) or raw V2 fields; both are recognised */
++export function isJanitorCard(card) {
++  if (!card || typeof card !== "object") return false;
++  const desc = card.description || "";
++  const notes = card.creatorNotes ?? card.creator_notes ?? "";
++  const pers = card.personality || "";
++  const sys = card.systemPrompt ?? card.system_prompt ?? "";
++  const greetings = Array.isArray(card.greetings)
++    ? card.greetings.map((g) => (typeof g === "string" ? g : g?.text))
++    : [card.first_mes, ...(card.alternate_greetings || [])];
++  return Boolean(
++    hasHtml(desc) || hasHtml(notes)
++    || (desc.trim() && desc === notes)
++    || (pers.trim() && pers === sys)
++    || greetings.some((g) => typeof g === "string" && g.trim() && isFakeGreeting(g))
++    || realNameOf(card),
++  );
++}
++
++const decodeEntities = (s) => String(s)
++  .replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&").replace(/&lt;/gi, "<")
++  .replace(/&gt;/gi, ">").replace(/&quot;/gi, '"').replace(/&#0?39;|&apos;/gi, "'");
++
++/* HTML -> structured plain text. Headings become "## ", bold **…**,
++   italic *…*, list items "- ", paragraphs stay apart. Images, links and
++   coloured spans become placeholders (⟦IMG0⟧, ⟦LINK0⟧text⟦/LINK0⟧,
++   ⟦COLOR0⟧text⟦/COLOR0⟧) so no URL ever reaches the model. */
++export function htmlToStructured(html) {
++  const images = [];
++  const links = [];
++  const colors = [];
++  let s = String(html || "");
++  s = s.replace(/<img\b[^>]*>/gi, (tag) => {
++    const src = tag.match(/src\s*=\s*["']([^"']+)["']/i)?.[1] || "";
++    const alt = tag.match(/alt\s*=\s*["']([^"']*)["']/i)?.[1] || "";
++    images.push({ src, alt });
++    return `\n\n⟦IMG${images.length - 1}⟧\n\n`;
++  });
++  s = s.replace(/<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (m, href, inner) => {
++    links.push(href);
++    return `⟦LINK${links.length - 1}⟧${inner}⟦/LINK${links.length - 1}⟧`;
++  });
++  s = s.replace(/<span\b[^>]*style\s*=\s*["'][^"']*color\s*:\s*([^;"']+)[^"']*["'][^>]*>([\s\S]*?)<\/span>/gi, (m, color, inner) => {
++    colors.push(color.trim());
++    return `⟦COLOR${colors.length - 1}⟧${inner}⟦/COLOR${colors.length - 1}⟧`;
++  });
++  s = s.replace(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/gi, (m, n, inner) => `\n\n${"#".repeat(Math.min(3, +n))} ${inner.trim()}\n\n`);
++  s = s.replace(/<(strong|b)\b[^>]*>([\s\S]*?)<\/\1>/gi, "**$2**");
++  s = s.replace(/<(em|i)\b[^>]*>([\s\S]*?)<\/\1>/gi, "*$2*");
++  s = s.replace(/<li\b[^>]*>/gi, "\n- ").replace(/<\/li>/gi, "");
++  s = s.replace(/<br\s*\/?>/gi, "\n");
++  s = s.replace(/<\/(p|div|section|blockquote|ul|ol)>/gi, "\n\n");
++  s = s.replace(/<[^>]+>/g, "");
++  s = decodeEntities(s);
++  s = s.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
++  return { text: s, images, links, colors };
++}
++
++const escapeHtml = (s) => String(s)
++  .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
++
++/* Structured plain text (translated) -> clean formatted HTML. Placeholders
++   the model dropped are re-appended so an image is never lost. */
++export function structuredToHtml(text, assets = {}) {
++  const { images = [], links = [], colors = [] } = assets;
++  let s = escapeHtml(String(text || ""));
++  s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
++  s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
++  const usedImages = new Set();
++  s = s.replace(/⟦IMG(\d+)⟧/g, (m, i) => {
++    const img = images[+i];
++    if (!img) return "";
++    usedImages.add(+i);
++    return `<img src="${escapeHtml(img.src)}"${img.alt ? ` alt="${escapeHtml(img.alt)}"` : ""}>`;
++  });
++  s = s.replace(/⟦LINK(\d+)⟧([\s\S]*?)⟦\/LINK\1⟧/g, (m, i, inner) =>
++    links[+i] ? `<a href="${escapeHtml(links[+i])}" target="_blank" rel="noopener noreferrer">${inner}</a>` : inner);
++  s = s.replace(/⟦COLOR(\d+)⟧([\s\S]*?)⟦\/COLOR\1⟧/g, (m, i, inner) =>
++    colors[+i] ? `<span style="color: ${escapeHtml(colors[+i])};">${inner}</span>` : inner);
++  s = s.replace(/⟦\/?(?:IMG|LINK|COLOR)\d+⟧/g, "");
++  const blocks = s.split(/\n{2,}/).map((b) => b.trim()).filter(Boolean).map((b) => {
++    const h = b.match(/^(#{1,3})\s+([\s\S]+)$/);
++    if (h) return `<h${h[1].length + 1}>${h[2].replace(/\n/g, "<br>")}</h${h[1].length + 1}>`;
++    if (/^<img\b[^>]*>$/.test(b)) return `<p style="text-align: center;">${b}</p>`;
++    return `<p>${b.replace(/\n/g, "<br>")}</p>`;
++  });
++  images.forEach((img, i) => {
++    if (!usedImages.has(i) && img.src) blocks.push(`<p style="text-align: center;"><img src="${escapeHtml(img.src)}"${img.alt ? ` alt="${escapeHtml(img.alt)}"` : ""}></p>`);
++  });
++  return blocks.join("\n");
++}
++
++/* A model refusal, not a translation: short, apologetic, no card text. */
++export function isRefusal(text) {
++  const s = String(text || "").trim();
++  if (!s || s.length > 600) return false;
++  return /\b(i (?:can(?:not|'t)|won't|am unable to|must decline)|i'?m sorry|as an ai|against (?:my|the) (?:policy|guidelines)|content policy)\b/i.test(s)
++    || /لا أستطيع|لا يمكنني|أعتذر،? لا|غير قادر على/.test(s);
++}
++
++/* What the model reads: structured text with placeholders removed, so a
++   Janitor design never reaches the prompt as raw HTML or image URLs. */
++export function modelText(text) {
++  if (!hasHtml(text)) return text || "";
++  return htmlToStructured(text).text
++    .replace(/⟦IMG\d+⟧/g, "")
++    .replace(/⟦\/?(?:LINK|COLOR)\d+⟧/g, "")
++    .replace(/\n{3,}/g, "\n\n").trim();
++}
+diff --git a/src/lib/prompt.js b/src/lib/prompt.js
+index 29e8959..1526a30 100644
+--- a/src/lib/prompt.js
++++ b/src/lib/prompt.js
+@@ -1,3 +1,4 @@
++import { modelText } from "./janitor.js";
+ import { activeModel, endpointFor, prefillMode } from "./api.js";
+ import { localServerOf } from "./localServer.js";
+ import { buildStMessages } from "./stPrompt.js";
+@@ -271,7 +272,9 @@ export function buildApiMessages({
+      and the chat's variables in `vars`, which is changed in place and is
+      the caller's to save. Everything is filled in the order it is sent, so
+      a block reads what the blocks above it set. */
+-  const card = universe ? { description: universe.story, scenario: universe.rules } : character || {};
++  const rawCard = universe ? { description: universe.story, scenario: universe.rules } : character || {};
++  /* Janitor HTML is display design; the model reads cleaned text only */
++  const card = { ...rawCard, description: modelText(rawCard.description), personality: modelText(rawCard.personality) };
+   const lastOf = (role) => [...(history || [])].reverse().find((m) => !role || m.role === role)?.content || "";
+   /* what {{description}}, {{lastUserMessage}} … read (macros.js FIELD) */
+   const fields = {
+@@ -328,8 +331,8 @@ export function buildApiMessages({
+   /* one card in full, for a cast of several (an ensemble, or your own
+      characters joined to a universe through Nova Scope) */
+   const cardBlock = (c) =>
+-    `\n\n[Character: ${c.name}]\n${fill(c.description, c.name) || c.name}` +
+-    (c.personality ? `\n\n[${c.name}'s personality]\n${fill(c.personality, c.name)}` : "") +
++    `\n\n[Character: ${c.name}]\n${fill(modelText(c.description), c.name) || c.name}` +
++    (c.personality ? `\n\n[${c.name}'s personality]\n${fill(modelText(c.personality), c.name)}` : "") +
+     (c.scenario ? `\n\n[${c.name}'s scenario]\n${fill(c.scenario, c.name)}` : "") +
+     examples(c, `${c.name}'s example dialogue`) +
+     instructions(c, `${c.name}: instructions from the card's author`);
+@@ -343,7 +346,7 @@ export function buildApiMessages({
+       sys += `\n\n[Locations]\n` + universe.locations.map((l) => `- ${fill(l.name)}${l.description ? `: ${fill(l.description)}` : ""}`).join("\n");
+     if (universe.characters?.length)
+       sys += `\n\n[Characters]\n` + universe.characters.map((c) =>
+-        `- ${fill(c.name, c.name)}${c.description ? `: ${fill(c.description, c.name)}` : ""}${c.personality ? ` (personality: ${fill(c.personality, c.name)})` : ""}${Object.entries(c).filter(([key, value]) => !["id", "name", "avatar", "description", "personality"].includes(key) && typeof value === "string" && value).map(([key, value]) => `\n  [${key}] ${fill(value, c.name)}`).join("")}`
++        `- ${fill(c.name, c.name)}${c.description ? `: ${fill(modelText(c.description), c.name)}` : ""}${c.personality ? ` (personality: ${fill(modelText(c.personality), c.name)})` : ""}${Object.entries(c).filter(([key, value]) => !["id", "name", "avatar", "description", "personality"].includes(key) && typeof value === "string" && value).map(([key, value]) => `\n  [${key}] ${fill(value, c.name)}`).join("")}`
+       ).join("\n");
+     /* your own characters in its Nova Scope cast, sent whole (scope.js ensembleOf) */
+     for (const c of Array.isArray(ensemble) ? ensemble.filter(Boolean) : []) sys += cardBlock(c);
+@@ -373,7 +376,7 @@ export function buildApiMessages({
+     sys = `You are ${character.name} in ${frame} with ${userName}. Always stay in character and never break the fourth wall.`;
+     /* filled like everything else, since imported cards write {{char}} and
+        {{user}} all through their descriptions */
+-    if (character.description) sys += `\n\n[Character]\n${fill(character.description)}`;
++    if (character.description) sys += `\n\n[Character]\n${fill(modelText(character.description))}`;
+     if (character.personality) sys += `\n\n[Personality]\n${fill(character.personality)}`;
+     if (character.scenario) sys += `\n\n[Scenario]\n${fill(character.scenario)}`;
+     sys += examples(character, "Example dialogue");
+@@ -445,10 +448,10 @@ export function buildApiMessages({
+       worldInfoAfter: wiText(wiAt.after),
+       personaDescription: headed(`About ${userName}`, persona?.description ? fill(String(persona.description)).trim() : ""),
+       charDescription: universe ? baseSys : cast.map((c) => {
+-        const t = named(c, [fill(c.description, c.name), withSystem ? ownText(c, c.systemPrompt) : ""].filter(Boolean).join("\n\n"));
++        const t = named(c, [fill(modelText(c.description), c.name), withSystem ? ownText(c, c.systemPrompt) : ""].filter(Boolean).join("\n\n"));
+         return cast.length > 1 ? t : headed(c.name, t);
+       }).filter(Boolean).join("\n\n"),
+-      charPersonality: headed("Personality", cast.map((c) => named(c, fmt(opt.personality_format, fill(c.personality, c.name), c))).filter(Boolean).join("\n\n")),
++      charPersonality: headed("Personality", cast.map((c) => named(c, fmt(opt.personality_format, fill(modelText(c.personality), c.name), c))).filter(Boolean).join("\n\n")),
+       scenario: headed("Scenario", cast.map((c) => named(c, fmt(opt.scenario_format, fill(c.scenario, c.name), c))).filter(Boolean).join("\n\n")),
+       dialogueExamples: [...wiAt.emTop, ...examplesOf, ...wiAt.emBottom].join("\n<START>\n"),
+       cardPost: homeless("jailbreak") && mode !== "impersonate" ? cast.map((c) => named(c, ownText(c, c.postHistoryInstructions))).filter(Boolean).join("\n\n") : "",
+@@ -537,11 +540,11 @@ export function buildApiMessages({
+       worldInfoAfter: "",
+       personaDescription: persona?.description ? fill(String(persona.description)).trim() : "",
+       charDescription: universe ? baseSys : per((c) => {
+-        const d = fill(c.description, c.name);
++        const d = fill(modelText(c.description), c.name);
+         const ins = useCard && cardText(c.systemPrompt) ? `\n\n${fill(cardText(c.systemPrompt), c.name)}` : "";
+         return d || ins ? named(c, `${d}${ins}`.trim()) : "";
+       }).join("\n\n"),
+-      charPersonality: per((c) => (c.personality ? named(c, fmt("personality", fill(c.personality, c.name), fill(c.personality, c.name), c)) : "")).join("\n\n"),
++      charPersonality: per((c) => (c.personality ? named(c, fmt("personality", fill(modelText(c.personality), c.name), fill(modelText(c.personality), c.name), c)) : "")).join("\n\n"),
+       scenario: per((c) => (typeof c.scenario === "string" && c.scenario.trim() ? named(c, fmt("scenario", fill(c.scenario, c.name), fill(c.scenario, c.name), c)) : "")).join("\n\n"),
+       dialogueExamples: per((c) => (c.exampleDialogs ? fill(c.exampleDialogs, c.name) : "")).join("\n\n"),
+     };
+diff --git a/src/lib/providerTransport.js b/src/lib/providerTransport.js
+index 54a38b3..9b51437 100644
+--- a/src/lib/providerTransport.js
++++ b/src/lib/providerTransport.js
+@@ -17,7 +17,144 @@ export function checkProviderUrl(address) {
+   }
+ }
+ 
+-export async function providerFetch(url, options) {
++/* ---------- native transport for remote providers (corsfix) ----------
++
++   A remote service that sends no Access-Control-Allow-Origin on its actual
++   response is blocked by the Android WebView even when its CORS preflight
++   succeeds, so a working custom endpoint fails exactly like a dropped
++   connection. On a native platform every remote HTTPS provider request
++   therefore goes native first, where cross-origin rules do not apply:
++   through Nova's own NovaHttp plugin, which streams the reply and can be
++   stopped, or Capacitor's native HTTP, which hands the body back whole.
++   LAN and .ts.net addresses and Nova Bridge (port 5005) stay on fetch,
++   as before; loopback HTTP providers on other ports go native too. There is deliberately no fetch-then-native fallback: a POST that
++   reached the provider must never be sent twice. In a plain browser there
++   is no native plugin and everything is an ordinary fetch. */
++/* Nova Bridge lives on port 5005 and its pairing/health flow stays on
++   fetch exactly as upstream; every other loopback HTTP provider (for
++   example a local AIS Companion server on 127.0.0.1:41892) goes native,
++   because the WebView can block it as mixed content / CORS. */
++const BRIDGE_PORT = "5005";
++
++export function loopbackHost(host) {
++  return host === "localhost" || host === "[::1]" || /^127\.\d+\.\d+\.\d+$/.test(host);
++}
++
++export function needsNative(url) {
++  let u;
++  try { u = new URL(url); } catch { return false; }
++  if (u.protocol === "https:") return !localHost(u.hostname);
++  if (u.protocol === "http:") return loopbackHost(u.hostname) && u.port !== BRIDGE_PORT;
++  return false;
++}
++
++export function nativeAvailable() {
++  return !!nativePlugins();
++}
++
++function nativePlugins() {
++  const cap = globalThis.window?.Capacitor;
++  return cap?.isNativePlatform?.() ? cap.Plugins || null : null;
++}
++
++const abortError = () => new DOMException("Aborted", "AbortError");
++const NULL_BODY = new Set([101, 204, 205, 304]);
++let streamIds = 0;
++
++/* A real streamed Response from NovaHttpPlugin. The plugin resolves once the
++   status and headers are in, then sends the body as "chunk" events (whole
++   lines, newlines kept) and finishes with "end" or "error". */
++async function nativeStream(plugin, url, init) {
++  const { signal } = init;
++  if (signal?.aborted) throw abortError();
++  const id = `${Date.now().toString(36)}-${++streamIds}`;
++  const encoder = new TextEncoder();
++  const cancel = () => Promise.resolve(plugin.cancel({ id })).catch(() => {});
++  let controller;
++  let finished = false;
++  let rejectHead;
++  const headAborted = new Promise((_, reject) => { rejectHead = reject; });
++  headAborted.catch(() => {});
++  const body = new ReadableStream({
++    start(c) { controller = c; },
++    cancel() { if (!finished) { cancel(); finish(); } },
++  });
++  function finish(last) {
++    if (finished) return;
++    finished = true;
++    signal?.removeEventListener("abort", onAbort);
++    for (const l of listeners) Promise.resolve(l).then((h) => h?.remove?.()).catch(() => {});
++    try { last?.(); } catch {}
++  }
++  const onAbort = () => {
++    cancel();
++    rejectHead(abortError());
++    finish(() => controller.error(abortError()));
++  };
++  const listeners = [
++    plugin.addListener("chunk", (e) => { if (e?.id === id && !finished) controller.enqueue(encoder.encode(e.text ?? "")); }),
++    plugin.addListener("end", (e) => { if (e?.id === id) finish(() => controller.close()); }),
++    plugin.addListener("error", (e) => {
++      if (e?.id === id) finish(() => controller.error(new TypeError(e.message || "Network request failed")));
++    }),
++  ];
++  await Promise.all(listeners);
++  signal?.addEventListener("abort", onAbort, { once: true });
++  if (signal?.aborted) { onAbort(); throw abortError(); }
++  let head;
++  try {
++    head = await Promise.race([
++      plugin.stream({ id, url, method: init.method || "GET", headers: Object.fromEntries(new Headers(init.headers || {})), body: init.body ?? null }),
++      headAborted,
++    ]);
++  } catch (e) {
++    finish();
++    if (e?.name === "AbortError" || signal?.aborted) throw abortError();
++    throw new TypeError(e?.message || "Network request failed");
++  }
++  const status = Number(head?.status) || 0;
++  return new Response(NULL_BODY.has(status) ? null : body, { status, headers: head?.headers || {} });
++}
++
++/* One native request, or null when this build has no native plugin (plain
++   browser, or a non-string body the plugin cannot carry). */
++export async function nativeFetch(url, init = {}) {
++  const plugins = nativePlugins();
++  if (!plugins) return null;
++  if (plugins.NovaHttp && (init.body == null || typeof init.body === "string")) {
++    return nativeStream(plugins.NovaHttp, url, init);
++  }
++  const http = plugins.CapacitorHttp;
++  if (!http) return null;
++  const { signal } = init;
++  if (signal?.aborted) throw abortError();
++  let data = init.body ?? undefined;
++  if (typeof data === "string" && /json/i.test(new Headers(init.headers || {}).get("content-type") || "")) {
++    try { data = JSON.parse(data); } catch {}
++  }
++  const request = http.request({
++    url,
++    method: init.method || "GET",
++    headers: init.headers || {},
++    data,
++    responseType: "text",
++    disableRedirects: true,
++  });
++  const aborted = new Promise((_, reject) => {
++    signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
++  });
++  const r = await Promise.race([request, aborted]);
++  const body = typeof r.data === "string" ? r.data : JSON.stringify(r.data ?? "");
++  return new Response(body, { status: r.status, headers: r.headers || {} });
++}
++
++export async function providerFetch(url, options = {}) {
+   checkProviderUrl(url);
+-  return fetch(url, { ...options, redirect: "error" });
++  const { native, ...init } = options;
++  /* native: false is for binary replies (TTS audio): NovaHttp pumps text. */
++  if (native !== false && needsNative(url) && nativeAvailable()) {
++    const res = await nativeFetch(url, init);
++    if (res) return res;
++  }
++  return fetch(url, { ...init, redirect: "error" });
+ }
+diff --git a/src/lib/tts.js b/src/lib/tts.js
+index 5db4d95..fa89742 100644
+--- a/src/lib/tts.js
++++ b/src/lib/tts.js
+@@ -247,6 +247,8 @@ export function speak(text, {
+     (async () => {
+       try {
+         const res = await providerFetch(endpoint, {
++          /* binary audio: the native transport pumps text, so stay on fetch */
++          native: false,
+           method: "POST",
+           headers: {
+             "Content-Type": "application/json",
+diff --git a/src/pages/ChubBrowser.jsx b/src/pages/ChubBrowser.jsx
+index 3ac3724..9118d4a 100644
+--- a/src/pages/ChubBrowser.jsx
++++ b/src/pages/ChubBrowser.jsx
+@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
+ import { ArrowLeft, ExternalLink, RefreshCw, Search, Star, User } from "lucide-react";
+ import { Button, EmptyState, Skeleton } from "../components/ui.jsx";
+ import { Media } from "../components/media.jsx";
+-import { morphFrom, withMorph } from "../components/motion/effects.js";
+ import { CHUB_PAGE, chubCreator, chubNotes, chubPicture, chubSearch, isAdultHit } from "../lib/chub.js";
+ import { calculateCardTokens } from "../lib/tokens.js";
+ import { CardGrid, ChubCard } from "./library/Card.jsx";
+@@ -105,8 +104,16 @@ export function ChubBrowser({ data, update, find, setFind, setText, size, blurb,
+ 
+   /* The cards are memoised, so they get one lasting handle to the current callbacks. */
+   const actions = useRef(null);
++  /* Opening a card is a plain state change, no portrait morph: the view
++     transition snapshot of a deeply scrolled list could carry the detail
++     page off the screen. The list's scroll place is kept and restored. */
++  const listScroll = useRef(0);
++  const closeDetail = () => {
++    setDetail(null);
++    requestAnimationFrame(() => window.scrollTo(0, listScroll.current));
++  };
+   actions.current = {
+-    open: (h, el) => { morphFrom(el?.querySelector(".lib-pic")); withMorph(() => { setDetail(h); setImportErr(null); }); },
++    open: (h) => { listScroll.current = window.scrollY; setDetail(h); setImportErr(null); },
+     toggleFav,
+   };
+ 
+@@ -134,7 +141,7 @@ export function ChubBrowser({ data, update, find, setFind, setText, size, blurb,
+       {!showingFavs && <div ref={sentinel} className="h-1" />}
+ 
+       {d && (
+-        <Detail title={d.name} onClose={() => setDetail(null)} pic={<Media src={mine?.avatar || chubPicture(d)} alt={d.name} lazy={false} />}>
++        <Detail title={d.name} onClose={closeDetail} pic={<Media src={mine?.avatar || chubPicture(d)} alt={d.name} lazy={false} />}>
+           {d.tagline && <p className="lib-line whitespace-pre-wrap break-words">{d.tagline}</p>}
+           <div className="lib-actions">
+             {mine
+diff --git a/src/pages/library/Profile.jsx b/src/pages/library/Profile.jsx
+index 6ba18b0..761bfb0 100644
+--- a/src/pages/library/Profile.jsx
++++ b/src/pages/library/Profile.jsx
+@@ -16,7 +16,7 @@ import { NoPicture } from "./Card.jsx";
+ export function Detail({ title, pic, onClose, children }) {
+   const wide = useWide();
+   return (
+-    <Modal title={title} onClose={onClose} wide={wide} screen={!wide}>
++    <Modal title={title} onClose={onClose} wide={wide} screen={!wide} portal>
+       <div className="lib-detail">
+         <div className="lib-detail-pic" data-morph-to>{pic}</div>
+         <div className="lib-detail-body">
+diff --git a/src/styles/base.css b/src/styles/base.css
+index 25897a0..8cca73a 100644
+--- a/src/styles/base.css
++++ b/src/styles/base.css
+@@ -107,6 +107,10 @@ html[data-kb="1"] body { padding-bottom: calc(var(--kb, 0px) / var(--nv-ui-scale
+ .nv-html a { text-decoration: underline; }
+ .nv-html table { display: block; max-width: 100%; overflow-x: auto; }
+ .nv-html hr { margin: .5em 0; }
++.nv-card-html { overflow-wrap: anywhere; line-height: 1.55; }
++.nv-card-html img { max-width: 100%; height: auto; border-radius: 12px; }
++.nv-card-html a { text-decoration: underline; }
++.nv-card-html p { margin: .5em 0; }
+ 
+ /* ---------- behaviour ---------- */
+ .nv-reorder { -webkit-touch-callout: none; user-select: none; }
+diff --git a/src/styles/parts.css b/src/styles/parts.css
+index 765aa49..6230157 100644
+--- a/src/styles/parts.css
++++ b/src/styles/parts.css
+@@ -130,6 +130,10 @@
+ .nv-block-head { display: flex; align-items: center; gap: 10px; }
+ .nv-frost, .nv-panel, .nv-popup { background: var(--nv-pane-base); color: var(--nv-ink); border-radius: var(--nv-r-panel); }
+ .nv-screen { background: var(--nv-bg); }
++/* fixed surfaces under the UI zoom: inset-0 alone is a layout-viewport
++   height, so at any scale but 1 the surface ends above or below the
++   visible screen; the dvh height divided by the scale fills it exactly */
++.nv-screen, .nv-modal-host { height: calc(100dvh / var(--nv-ui-scale, 1)); }
+ /* a sheet or a full screen over a chat takes the app's own fills, not the chat's */
+ .nv-panel, .nv-screen {
+   --nv-control: var(--nv-control-base); --nv-control-edge: var(--nv-control-edge-base); --nv-pane: var(--nv-pane-base); --nv-chat-panel: var(--nv-pane-base);
+diff --git a/tests/cardStudio.test.js b/tests/cardStudio.test.js
+index df55ab6..55d5745 100644
+--- a/tests/cardStudio.test.js
++++ b/tests/cardStudio.test.js
+@@ -195,3 +195,150 @@ describe("cardChecks", () => {
+     expect(ids({ personality: "{{user}} {{user}} {{user}} at Heron Street", exampleDialogs: "<START>\n{{char}}: No." })).toEqual(["user"]);
+   });
+ });
++
++import { TRANSLATE_SYSTEM, chunkText, translateCard } from "../src/lib/cardStudio.js";
++
++describe("translateCard (faithful translation)", () => {
++  const card = {
++    name: "Jenny Slop", tagline: "The neighbour", description: "Desc {{user}} 49",
++    personality: "Persona rules", scenario: "", greetings: [{ label: "Knock", text: "Hi {{char}}" }, { label: "", text: "" }],
++    exampleDialogs: "<START>\n{{char}}: Yes.", creatorNotes: "Desc {{user}} 49",
++    systemPrompt: "Persona rules", postHistoryInstructions: "Stay in scene", tags: ["Female", ""],
++  };
++  const echo = (user) => {
++    const src = user.split("<source>\n")[1].split("\n</source>")[0];
++    return user.includes("(tags)") ? src.split("\n").map((l) => `AR:${l}`).join("\n") : `AR:${src}`;
++  };
++
++  it("plain text per field, duplicates once and copied to both homes, empty never asked", async () => {
++    const seen = [];
++    const ask = vi.fn(async (system, user) => { seen.push(user); return echo(user); });
++    const out = await translateCard({ kind: "characters", current: card, ask, retryDelayMs: 0 });
++    /* name, tagline, description(=notes), personality(=system), greeting
++       label+text, exampleDialogs, postHistory, tags in one request */
++    expect(ask).toHaveBeenCalledTimes(9);
++    expect(seen.filter((u) => u.includes("Desc {{user}} 49"))).toHaveLength(1);
++    expect(seen.filter((u) => u.includes("Persona rules"))).toHaveLength(1);
++    expect(out.untranslated).toEqual([]);
++    expect(out.card.scenario).toBe("");
++    expect(out.card.tags).toEqual(["AR:Female", ""]);
++    expect(out.card.systemPrompt).toBe("AR:Persona rules");
++    expect(out.card.personality).toBe("AR:Persona rules");
++    expect(out.card.creatorNotes).toBe("AR:Desc {{user}} 49");
++    expect(out.card.description).toBe("AR:Desc {{user}} 49");
++  });
++
++  it("never erases a non-empty original: empty result retries once, then keeps and reports both homes", async () => {
++    let personaCalls = 0;
++    const ask = vi.fn(async (system, user) => {
++      if (user.includes("Persona rules")) { personaCalls += 1; return "   "; }
++      return echo(user);
++    });
++    const out = await translateCard({ kind: "characters", current: card, ask, retryDelayMs: 0 });
++    expect(personaCalls).toBe(2);
++    expect(out.card.personality).toBe("Persona rules");
++    expect(out.card.systemPrompt).toBe("Persona rules");
++    expect(out.untranslated).toEqual(expect.arrayContaining(["personality", "systemPrompt"]));
++    expect(out.card.description).toBe("AR:Desc {{user}} 49");
++  });
++
++  it("keeps the original and reports when a field request fails after others succeeded", async () => {
++    const ask = vi.fn(async (system, user) => {
++      if (user.includes("Persona rules")) throw new Error("rate limited");
++      return echo(user);
++    });
++    const out = await translateCard({ kind: "characters", current: card, ask, retryDelayMs: 0 });
++    expect(out.card.systemPrompt).toBe("Persona rules");
++    expect(out.untranslated).toEqual(expect.arrayContaining(["personality", "systemPrompt"]));
++  });
++
++  it("confines the user's addition to the named field and appends without rewriting the translation", async () => {
++    const systems = [];
++    const ask = vi.fn(async (system, user) => {
++      systems.push([system, user]);
++      if (system.includes("one addition")) return "سيناريو جديد";
++      return echo(user);
++    });
++    const out = await translateCard({
++      kind: "characters", current: { ...card, scenario: "Old scenario" },
++      instruction: "ضيف سيناريو جديد", additionField: "scenario", ask, retryDelayMs: 0,
++    });
++    const additionCalls = systems.filter(([s]) => s.includes("one addition"));
++    expect(additionCalls).toHaveLength(1);
++    expect(additionCalls[0][1]).toContain("ضيف سيناريو جديد");
++    expect(additionCalls[0][1]).toContain("inside this field only");
++    for (const [s, u] of systems) if (!s.includes("one addition")) expect(u).not.toContain("ضيف سيناريو جديد");
++    expect(out.card.scenario).toBe("AR:Old scenario\n\nسيناريو جديد");
++    expect(out.card.description).toBe("AR:Desc {{user}} 49");
++  });
++
++  it("fills an empty named field with the addition alone", async () => {
++    const ask = vi.fn(async (system, user) => system.includes("one addition") ? "سيناريو جديد" : echo(user));
++    const out = await translateCard({
++      kind: "characters", current: card, instruction: "ضيف سيناريو جديد", additionField: "scenario", ask, retryDelayMs: 0,
++    });
++    expect(out.card.scenario).toBe("سيناريو جديد");
++  });
++
++  it("chunks long fields small and reassembles them in order", async () => {
++    const long = Array.from({ length: 40 }, (_, i) => `Paragraph ${i} ${"x".repeat(200)}`).join("\n\n");
++    expect(chunkText(long).length).toBeGreaterThan(1);
++    expect(Math.max(...chunkText(long).map((c) => c.text.length))).toBeLessThanOrEqual(2000);
++    let n = 0;
++    const ask = vi.fn(async () => `chunk${n++}`);
++    const out = await translateCard({ kind: "personas", current: { name: "", description: long }, ask, retryDelayMs: 0 });
++    expect(ask.mock.calls.length).toBe(chunkText(long).length);
++    expect(out.card.description.startsWith("chunk0")).toBe(true);
++    expect(out.card.name).toBe("");
++  });
++
++  it("fixes the translation style in the system prompt, plain text only", () => {
++    expect(TRANSLATE_SYSTEM).toContain("Skip nothing, shorten nothing, summarise nothing, and add nothing");
++    expect(TRANSLATE_SYSTEM).toContain("no ambiguity");
++    expect(TRANSLATE_SYSTEM).toContain("everyday-life");
++    expect(TRANSLATE_SYSTEM).toContain("{{user}}");
++    expect(TRANSLATE_SYSTEM).toContain("plain text");
++    expect(TRANSLATE_SYSTEM).not.toContain('{"translated"');
++  });
++});
++
++describe("faithful translation image protection", () => {
++  it("never sends img tags to the model and restores links in position, even across chunks", async () => {
++    const img1 = '<img src="https://example.com/jenny-1.png" alt="Jenny">';
++    const img2 = "<img src='https://cdn.example.org/jenny-2.jpg'>";
++    const filler = Array.from({ length: 30 }, (_, i) => `Paragraph ${i} ${"y".repeat(220)}`).join("\n\n");
++    const description = `Before ${img1}\n\n${filler}\n\nAfter ${img2} end`;
++    const sent = [];
++    const ask = vi.fn(async (system, user) => {
++      sent.push(user);
++      const src = user.split("<source>\n")[1].split("\n</source>")[0];
++      return `AR:${src}`;
++    });
++    const out = await translateCard({
++      kind: "characters",
++      current: { name: "Jenny", description, creatorNotes: `Notes ${img1}` },
++      ask, retryDelayMs: 0,
++    });
++    for (const u of sent) {
++      expect(u).not.toContain("<img");
++      expect(u).not.toContain("example.com/jenny-1.png");
++      expect(u).not.toContain("cdn.example.org/jenny-2.jpg");
++    }
++    expect(out.card.description).toContain("Before");
++    expect(out.card.description).toContain("https://example.com/jenny-1.png");
++    expect(out.card.description).toContain("https://cdn.example.org/jenny-2.jpg");
++    expect(out.card.description.indexOf("jenny-1")).toBeLessThan(out.card.description.indexOf("jenny-2"));
++    expect(out.card.creatorNotes).toContain("AR:Notes");
++    expect(out.card.creatorNotes).toContain("https://example.com/jenny-1.png");
++    expect(out.untranslated).toEqual([]);
++  });
++
++  it("re-appends an image whose placeholder the model dropped, so it is never lost", async () => {
++    const img = '<img src="https://example.com/kept.png">';
++    const ask = vi.fn(async () => "ترجمة بلا علامة");
++    const out = await translateCard({
++      kind: "personas", current: { name: "", description: `Text ${img} more` }, ask, retryDelayMs: 0,
++    });
++    expect(out.card.description).toContain("https://example.com/kept.png");
++  });
++});
+diff --git a/tests/chubDetail.test.jsx b/tests/chubDetail.test.jsx
+new file mode 100644
+index 0000000..9abd5b1
+--- /dev/null
++++ b/tests/chubDetail.test.jsx
+@@ -0,0 +1,54 @@
++// @vitest-environment jsdom
++import React, { act } from "react";
++import { createRoot } from "react-dom/client";
++import { readFileSync } from "node:fs";
++import { afterEach, beforeEach, describe, expect, it } from "vitest";
++import { Detail } from "../src/pages/library/Profile.jsx";
++import { Modal } from "../src/components/ui.jsx";
++
++globalThis.IS_REACT_ACT_ENVIRONMENT = true;
++let rootEl, listEl, root;
++beforeEach(() => {
++  rootEl = document.body.appendChild(document.createElement("div"));
++  rootEl.className = "nv-root";
++  listEl = rootEl.appendChild(document.createElement("div"));
++  listEl.className = "scrolled-list";
++  root = createRoot(listEl);
++});
++afterEach(() => { act(() => root.unmount()); rootEl.remove(); });
++
++describe("chub card detail placement", () => {
++  it("renders at the app root, never inside the scrolled list it opened from", () => {
++    act(() => root.render(
++      <Detail title="Jenny Slop" onClose={() => {}} pic={<span>pic</span>}>
++        <p>About her</p>
++      </Detail>,
++    ));
++    const dialog = document.querySelector('[role="dialog"]');
++    expect(dialog).toBeTruthy();
++    expect(listEl.contains(dialog)).toBe(false);
++    expect(dialog.closest(".nv-root")).toBe(rootEl);
++    expect(dialog.className).toMatch(/fixed|nv-screen/);
++  });
++
++  it("a plain sheet (the Filter path) also renders at the root from a scrolled list", () => {
++    act(() => root.render(<Modal title="Filter" onClose={() => {}}><p>Sort</p></Modal>));
++    const dialog = document.querySelector('[role="dialog"]');
++    expect(dialog).toBeTruthy();
++    expect(listEl.contains(dialog)).toBe(false);
++    expect(dialog.closest(".nv-root")).toBe(rootEl);
++    expect(dialog.closest(".nv-modal-host")).toBeTruthy();
++  });
++
++  it("fixed surfaces fill the visible screen at any UI zoom", () => {
++    const css = readFileSync("src/styles/parts.css", "utf8");
++    expect(css).toContain(".nv-screen, .nv-modal-host { height: calc(100dvh / var(--nv-ui-scale, 1)); }");
++  });
++
++  it("opening a chub card does not fly a view-transition morph from the scrolled list", () => {
++    const src = readFileSync("src/pages/ChubBrowser.jsx", "utf8");
++    expect(src).not.toContain("withMorph");
++    expect(src).not.toContain("morphFrom");
++    expect(src).toContain("listScroll");
++  });
++});
+diff --git a/tests/janitor.test.js b/tests/janitor.test.js
+new file mode 100644
+index 0000000..abc5f8e
+--- /dev/null
++++ b/tests/janitor.test.js
+@@ -0,0 +1,166 @@
++// @vitest-environment jsdom
++import { describe, expect, it, vi } from "vitest";
++import { hasHtml, htmlToStructured, isFakeGreeting, isJanitorCard, isRefusal, modelText, realNameOf, structuredToHtml } from "../src/lib/janitor.js";
++import { cardPreviewHtml } from "../src/lib/html.js";
++import { translateCard } from "../src/lib/cardStudio.js";
++import { cardFields, characterFromCard } from "../src/lib/cards.js";
++
++const DESC = `<p style="text-align: center;"><img src="https://ella.janitorai.com/media-approved/abc.webp"></p>`
++  + `<p><span style="color: rgb(255, 0, 248);"><strong>˚ ✦ CONTEXT ✦ ˚</strong></span><br>`
++  + `Jenny yard is <strong>UNCUT</strong>. She raised her daughter and sent her off to college.</p>`
++  + `<p><a rel="noopener noreferrer" href="https://tally.so/r/obNJ1X" target="_blank">Bot Suggestions</a> | `
++  + `<span style="color: rgb(255, 75, 0);"><strong>COME AND GET YOUR SLOP</strong></span></p>`;
++const PERSONA = `<Jenny's Persona> Premise: Jenny is lonely.\n\n> Character: Jenny Slop\n\nAge: 49, 5'8\n\nRules stay.`;
++const janitorCard = () => ({
++  name: "Milf Next Door Needs Her Yard Cut", tagline: "",
++  description: DESC, personality: PERSONA, scenario: "Jenny asks {{user}} over.",
++  greetings: [{ label: "", text: "*Jenny knocks.*" }, { label: "Alternate 1", text: "None" }, { label: "Alternate 2", text: "." }],
++  exampleDialogs: "", creatorNotes: DESC, systemPrompt: PERSONA,
++  postHistoryInstructions: "", tags: ["👩‍🦰 Female", "👤 AnyPOV", "❤️‍🔥 Smut", "🌗 Switch"],
++});
++
++describe("janitor detection and housekeeping", () => {
++  it("detects HTML, duplicates, fake greetings and a long title", () => {
++    expect(isJanitorCard(janitorCard())).toBe(true);
++    expect(isJanitorCard({ name: "Jenny", description: "Plain.", greetings: [{ text: "Hi" }] })).toBe(false);
++    expect(isFakeGreeting("None")).toBe(true);
++    expect(isFakeGreeting(".")).toBe(true);
++    expect(isFakeGreeting("*She knocks.*")).toBe(false);
++  });
++
++  it("finds the real name only when stated plainly", () => {
++    expect(realNameOf(janitorCard())).toEqual({ name: "Jenny Slop", tagline: "Milf Next Door Needs Her Yard Cut" });
++    expect(realNameOf({ name: "A Very Long Descriptive Title Here", personality: "No name stated." })).toBeNull();
++    expect(realNameOf({ name: "Jenny Slop", personality: PERSONA })).toBeNull();
++  });
++
++  it("import drops placeholder greetings and demotes the long title", () => {
++    const fields = cardFields({ data: {
++      name: "Milf Next Door Needs Her Yard Cut", description: DESC, personality: PERSONA,
++      scenario: "S", first_mes: "*Jenny knocks.*", alternate_greetings: ["None", "*Later.*", "."],
++      creator_notes: DESC, system_prompt: PERSONA, tags: ["Female"],
++    } });
++    const c = characterFromCard(fields, "", null, null);
++    expect(c.name).toBe("Jenny Slop");
++    expect(c.tagline).toBe("Milf Next Door Needs Her Yard Cut");
++    expect(c.greetings.map((g) => g.text)).toEqual(["*Jenny knocks.*", "*Later.*"]);
++  });
++});
++
++describe("janitor HTML cleaning and rebuild", () => {
++  it("structured text carries no tags or URLs, placeholders in position", () => {
++    const { text, images, links } = htmlToStructured(DESC);
++    expect(text).not.toMatch(/<[^>]+>/);
++    expect(text).not.toContain("janitorai.com");
++    expect(text).not.toContain("tally.so");
++    expect(text).toContain("⟦IMG0⟧");
++    expect(text).toContain("⟦LINK0⟧Bot Suggestions⟦/LINK0⟧");
++    expect(text).toContain("**UNCUT**");
++    expect(images).toHaveLength(1);
++    expect(links).toEqual(["https://tally.so/r/obNJ1X"]);
++  });
++
++  it("rebuilds clean formatted HTML with image, link and colour restored", () => {
++    const prepared = htmlToStructured(DESC);
++    const html = structuredToHtml(prepared.text.replace("CONTEXT", "السياق"), prepared);
++    expect(html).toContain('<img src="https://ella.janitorai.com/media-approved/abc.webp">');
++    expect(html).toContain('<a href="https://tally.so/r/obNJ1X"');
++    expect(html).toContain("السياق");
++    expect(html).toContain("<strong>UNCUT</strong>");
++    expect(html).not.toContain("⟦");
++  });
++
++  it("a dropped image placeholder is re-appended, never lost", () => {
++    const prepared = htmlToStructured(DESC);
++    const html = structuredToHtml("نص بلا صورة", prepared);
++    expect(html).toContain("abc.webp");
++  });
++
++  it("preview keeps the design and strips scripts and handlers", () => {
++    const html = cardPreviewHtml(DESC + `<script>alert(1)</script><p onclick="x()">Hi</p>`);
++    expect(html).toContain("<img");
++    expect(html).toContain("rgb(255, 0, 248)");
++    expect(html).not.toContain("<script");
++    expect(html).not.toContain("onclick");
++    expect(hasHtml(DESC)).toBe(true);
++  });
++
++  it("model text is cleaned of HTML, URLs and placeholders", () => {
++    const t = modelText(DESC);
++    expect(t).not.toMatch(/<[^>]+>|⟦|https?:/);
++    expect(t).toContain("Jenny yard is **UNCUT**");
++    expect(modelText("Plain **text**")).toBe("Plain **text**");
++  });
++
++  it("recognises refusals but not translations", () => {
++    expect(isRefusal("I'm sorry, I can't translate this content.")).toBe(true);
++    expect(isRefusal("جيني وحيدة منذ خمسة عشر عاماً، وتطلب من جارها قص العشب.")).toBe(false);
++  });
++});
++
++describe("faithful translation with janitor support", () => {
++  it("plain text only, duplicates once, tags in one request, fake greetings dropped, real name used", async () => {
++    const sent = [];
++    const ask = vi.fn(async (system, user) => {
++      sent.push([system, user]);
++      expect(system).not.toContain("JSON object");
++      const src = user.split("<source>\n")[1].split("\n</source>")[0];
++      if (user.includes("(tags)")) return src.split("\n").map((l) => `AR:${l}`).join("\n");
++      return `AR:${src}`;
++    });
++    const out = await translateCard({ kind: "characters", current: janitorCard(), ask, retryDelayMs: 0 });
++    /* description+notes once, personality+system once: no twin requests */
++    expect(sent.filter(([, u]) => u.includes("UNCUT"))).toHaveLength(1);
++    expect(sent.filter(([, u]) => u.includes("Premise"))).toHaveLength(1);
++    /* no URL or HTML tag reaches the model */
++    for (const [, u] of sent) {
++      expect(u).not.toContain("janitorai.com");
++      expect(u).not.toContain("tally.so");
++      expect(u).not.toMatch(/<span|<img|<a /);
++    }
++    expect(out.untranslated).toEqual([]);
++    expect(out.card.description).toBe(out.card.creatorNotes);
++    expect(out.card.description).toContain('<img src="https://ella.janitorai.com/media-approved/abc.webp">');
++    expect(out.card.personality).toBe(out.card.systemPrompt);
++    expect(out.card.name).toBe("AR:Jenny Slop");
++    expect(out.card.tagline).toBe("AR:Milf Next Door Needs Her Yard Cut");
++    expect(out.card.greetings).toHaveLength(1);
++    expect(out.card.tags).toEqual(["AR:👩‍🦰 Female", "AR:👤 AnyPOV", "AR:❤️‍🔥 Smut", "AR:🌗 Switch"]);
++    expect(sent.filter(([, u]) => u.includes("(tags)"))).toHaveLength(1);
++  });
++
++  it("section-object description and personality are translated, never skipped", async () => {
++    const ask = vi.fn(async (system, user) => {
++      const src = user.split("<source>\n")[1].split("\n</source>")[0];
++      return user.includes("(tags)") ? src : `AR:${src}`;
++    });
++    const out = await translateCard({
++      kind: "characters", retryDelayMs: 0, ask,
++      current: {
++        name: "Jenny", tagline: "", scenario: "S", greetings: [], exampleDialogs: [],
++        description: { notes: DESC }, personality: { likes: ["Baking"], limits: ["None of that"] },
++        creatorNotes: DESC, systemPrompt: "", postHistoryInstructions: "", tags: [],
++      },
++    });
++    expect(out.card.description.notes).toContain("AR:");
++    expect(out.card.description.notes).toContain("abc.webp");
++    expect(out.card.creatorNotes).toBe(out.card.description.notes);
++    expect(out.card.personality.likes).toEqual(["AR:Baking"]);
++    expect(out.untranslated).toEqual([]);
++  });
++
++  it("a refused field retries simply, then keeps its original and is reported", async () => {
++    let personaCalls = 0;
++    const ask = vi.fn(async (system, user) => {
++      if (user.includes("Premise")) { personaCalls += 1; return "I'm sorry, I can't translate this."; }
++      const src = user.split("<source>\n")[1].split("\n</source>")[0];
++      return user.includes("(tags)") ? src.split("\n").join("\n") : `AR:${src}`;
++    });
++    const out = await translateCard({ kind: "characters", current: janitorCard(), ask, retryDelayMs: 0 });
++    expect(personaCalls).toBe(2);
++    expect(out.card.personality).toBe(PERSONA);
++    expect(out.card.systemPrompt).toBe(PERSONA);
++    expect(out.untranslated).toEqual(expect.arrayContaining(["personality", "systemPrompt"]));
++    expect(out.card.scenario).toContain("AR:");
++  });
++});
+diff --git a/tests/providerTransport.test.js b/tests/providerTransport.test.js
+index cfd4634..b88a5a6 100644
+--- a/tests/providerTransport.test.js
++++ b/tests/providerTransport.test.js
+@@ -24,3 +24,93 @@ it("binds image generation to the approved Bridge", () => {
+   const provider = { id: "host", preset: "nova-bridge", key: "fixture", pairedBase: "http://localhost:5005/v1", base: "https://elsewhere.example" };
+   expect(resolveImageBackend({ providers: [provider] }, { provider: "saved:host" })).toBeNull();
+ });
++
++/* corsfix: remote HTTPS providers go native on Android so a custom endpoint
++   with no CORS headers on its actual response is not blocked by the WebView;
++   local servers and Nova Bridge stay on fetch. */
++import { describe } from "vitest";
++import { needsNative } from "../src/lib/providerTransport.js";
++import { needsNative as needsNativeFromApi } from "../src/lib/api.js";
++
++describe("needsNative (corsfix)", () => {
++  it("sends remote HTTPS custom endpoints native", () => {
++    expect(needsNative("https://100milionseek.top/v1/models")).toBe(true);
++    expect(needsNative("https://bansos.gratis/v1/chat/completions")).toBe(true);
++    expect(needsNative("https://api.example.com/v1/messages")).toBe(true);
++    expect(needsNativeFromApi("https://100milionseek.top/v1/models")).toBe(true);
++  });
++
++  it("keeps LAN servers and Nova Bridge on fetch", () => {
++    expect(needsNative("http://localhost:5005/health")).toBe(false);
++    expect(needsNative("http://127.0.0.1:5005/v1/models")).toBe(false);
++    expect(needsNative("https://localhost:5005/health")).toBe(false);
++    expect(needsNative("http://192.168.1.5:5001/v1/models")).toBe(false);
++    expect(needsNative("https://my-pc.tail1234.ts.net/health")).toBe(false);
++  });
++
++  it("sends loopback HTTP providers native (AIS Companion in Neconyan)", () => {
++    expect(needsNative("http://127.0.0.1:41892/v1/models")).toBe(true);
++    expect(needsNative("http://127.0.0.1:41892/v1/chat/completions")).toBe(true);
++    expect(needsNative("http://localhost:41891/v1/models")).toBe(true);
++    expect(needsNative("http://127.0.0.1:11434/v1/models")).toBe(true);
++  });
++
++  it("rejects plain HTTP remote and garbage", () => {
++    expect(needsNative("http://api.example.com/v1/models")).toBe(false);
++    expect(needsNative("not a url")).toBe(false);
++  });
++});
++
++describe("providerFetch native routing (corsfix)", () => {
++  function stubNative() {
++    const listeners = { chunk: [], end: [], error: [] };
++    const stream = vi.fn(async ({ id }) => {
++      queueMicrotask(() => {
++        for (const l of listeners.chunk) l({ id, text: "{\"ok\":true}\n" });
++        for (const l of listeners.end) l({ id });
++      });
++      return { status: 200, headers: { "content-type": "application/json" } };
++    });
++    const plugin = {
++      stream,
++      cancel: vi.fn(async () => {}),
++      addListener: vi.fn(async (name, fn) => { listeners[name].push(fn); return { remove: () => {} }; }),
++    };
++    vi.stubGlobal("window", { Capacitor: { isNativePlatform: () => true, Plugins: { NovaHttp: plugin } } });
++    return { stream };
++  }
++  
++
++  it("routes a remote HTTPS provider request through NovaHttp, not fetch", async () => {
++    const { stream } = stubNative();
++    const fetchStub = vi.fn(async () => { throw new Error("fetch must not be used"); });
++    vi.stubGlobal("fetch", fetchStub);
++    const res = await providerFetch("https://100milionseek.top/v1/models", {
++      headers: { Authorization: "Bearer k" },
++    });
++    expect(stream).toHaveBeenCalledTimes(1);
++    expect(fetchStub).not.toHaveBeenCalled();
++    expect(res.status).toBe(200);
++    expect(await res.json()).toEqual({ ok: true });
++  });
++
++  it("keeps localhost on fetch even on a native platform", async () => {
++    const { stream } = stubNative();
++    const fetchStub = vi.fn(async () => new Response("{}", { status: 200 }));
++    vi.stubGlobal("fetch", fetchStub);
++    const res = await providerFetch("http://localhost:5005/health", {});
++    expect(stream).not.toHaveBeenCalled();
++    expect(fetchStub).toHaveBeenCalledTimes(1);
++    expect(res.status).toBe(200);
++  });
++
++  it("honours native:false for binary replies", async () => {
++    const { stream } = stubNative();
++    const fetchStub = vi.fn(async () => new Response("audio", { status: 200 }));
++    vi.stubGlobal("fetch", fetchStub);
++    await providerFetch("https://api.example.com/v1/audio/speech", { method: "POST", native: false, body: "{}" });
++    expect(stream).not.toHaveBeenCalled();
++    expect(fetchStub).toHaveBeenCalledTimes(1);
++    expect(fetchStub.mock.calls[0][1]).not.toHaveProperty("native");
++  });
++});
+diff --git a/tests/providers.test.js b/tests/providers.test.js
+index 253ac10..1e45a33 100644
+--- a/tests/providers.test.js
++++ b/tests/providers.test.js
+@@ -332,13 +332,19 @@ describe("services that refuse web pages", () => {
+     expect(calls[0].data.model).toBe("nvidia/nemotron");
+   });
+ 
+-  it("keeps other services on fetch in the app", async () => {
+-    const calls = stubStream([{ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] }]);
+-    const request = vi.fn();
++  /* corsfix: every remote HTTPS service goes native in the app, not only
++     the allow-listed ones, so custom endpoints without CORS headers work. */
++  it("sends other remote HTTPS services native in the app too", async () => {
++    const fetchSpy = vi.fn();
++    vi.stubGlobal("fetch", fetchSpy);
++    const text = `data: ${JSON.stringify({ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`;
++    const request = vi.fn(async () => ({ status: 200, headers: {}, data: text }));
+     vi.stubGlobal("window", { Capacitor: { isNativePlatform: () => true, Plugins: { CapacitorHttp: { request } } } });
+-    await streamChat({ settings: withProvider(newProvider("groq", { key: "gsk_1", model: "m" })), messages: [{ role: "user", content: "hi" }], onToken: () => {} });
+-    expect(calls).toHaveLength(1);
+-    expect(request).not.toHaveBeenCalled();
++    let out = "";
++    await streamChat({ settings: withProvider(newProvider("groq", { key: "gsk_1", model: "m" })), messages: [{ role: "user", content: "hi" }], onToken: (t) => { out += t; } });
++    expect(out).toBe("ok");
++    expect(request).toHaveBeenCalledTimes(1);
++    expect(fetchSpy).not.toHaveBeenCalled();
+   });
+ });
+ 
