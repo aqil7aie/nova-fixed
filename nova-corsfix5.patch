@@ -86,7 +86,7 @@ index dbc59ec..a018c86 100644
    "scripts": {
      "dev": "vite",
 diff --git a/src/components/AiFill.jsx b/src/components/AiFill.jsx
-index 674081b..a1a55eb 100644
+index 674081b..42ff705 100644
 --- a/src/components/AiFill.jsx
 +++ b/src/components/AiFill.jsx
 @@ -5,10 +5,10 @@ import { useLocalServers } from "./LocalServer.jsx";
@@ -102,7 +102,7 @@ index 674081b..a1a55eb 100644
  
  /* The engine (schemas, prompts, coercion) lives in lib/cardStudio.js. */
  export { AI_SCHEMAS, cardJobOf, cardSystem, cardUser } from "../lib/cardStudio.js";
-@@ -55,6 +55,12 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+@@ -55,13 +55,29 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
    const questionJob = useActivity((jobs) => jobs.findLast((j) => cardJobOf(j, kind, itemId) && j.result?.questions));
    const pending = questionJob?.result;
    const [part, setPart] = useState(null);
@@ -113,9 +113,26 @@ index 674081b..a1a55eb 100644
 +     actually written, and the user chooses where it goes */
 +  const [additionField, setAdditionField] = useState(null);
    const [reasoning, setReasoning] = useState("");
++  /* translation progress lives here too, so the row never blanks between
++     fields even when the endpoint streams no thinking (AIS/DeepSeek) */
++  const [progressText, setProgressText] = useState("");
++  const [elapsed, setElapsed] = useState(0);
    const [showReasoning, setShowReasoning] = useState(false);
    const [showModel, setShowModel] = useState(false);
-@@ -85,6 +91,10 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+   const [warn, setWarn] = useState(false);
+   /* jobs this mount watched run: their results go straight into the form */
+   const watched = useRef(new Set());
+   const running = job?.status === "running";
++  useEffect(() => {
++    if (!running) { setElapsed(0); return; }
++    const started = Date.now();
++    const t = setInterval(() => setElapsed(Math.floor((Date.now() - started) / 1000)), 1000);
++    return () => clearInterval(t);
++  }, [running]);
+   const held = job?.status === "done" && job.result !== undefined && !job.result?.questions && !watched.current.has(job.id) ? job : null;
+   /* while the panel shows the job's own progress, the pill does not repeat it */
+   useActivityFocus(job?.id, open && running);
+@@ -85,6 +101,10 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
    const settled = useDeferredValue(kind === "characters" ? current : null);
    const checks = useMemo(() => (settled ? cardChecks(settled) : []), [settled]);
  
@@ -126,7 +143,7 @@ index 674081b..a1a55eb 100644
    const fillRef = useRef(onFill);
    fillRef.current = onFill;
    const apply = (j) => {
-@@ -96,13 +106,18 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+@@ -96,13 +116,18 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
      /* the form now has content: the box becomes "what to change", empty */
      setBrief("");
      setPart(null);
@@ -146,7 +163,15 @@ index 674081b..a1a55eb 100644
      if (job.status === "running") watched.current.add(job.id);
      else if (job.status === "done" && job.result !== undefined && watched.current.has(job.id)) {
        watched.current.delete(job.id);
-@@ -142,12 +157,13 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+@@ -134,6 +159,7 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+     if (cardJob(kind, itemId)?.status === "running") return;
+     if (!pending && !current) store({ brief });
+     setReasoning("");
++    setProgressText(translate && current ? "Translating…" : "");
+     setWarn(false);
+     /* a new attempt replaces any failure of this kind still on the island */
+     for (const previous of activity.get()) {
+@@ -142,12 +168,13 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
      const snapshot = pending ? {
        ...pending.snapshot, interview: false,
        clarifications: pending.questions.map((question, i) => ({ question, answer: pending.answers[i]?.trim() || "" })),
@@ -162,7 +187,7 @@ index 674081b..a1a55eb 100644
        }, async (h) => {
          watched.current.add(h.id);
          let phase = null;
-@@ -156,7 +172,40 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+@@ -156,7 +183,40 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
            onReasoning: (t) => { if (phase) h.phase(phase); setReasoning((r) => r + t); },
            onProgress: () => { if (phase) h.phase(phase); },
          });
@@ -189,7 +214,7 @@ index 674081b..a1a55eb 100644
 +            h.signal.removeEventListener("abort", abort);
 +          }
 +        };
-+        const onPhase = (p) => { phase = p; h.phase(p); };
++        const onPhase = (p) => { phase = p; h.phase(p); setProgressText(p); };
 +        const out = snapshot.translate
 +          ? { translated: true, ...(await translateCard({
 +              kind, current: snapshot.current, instruction: snapshot.instruction,
@@ -198,13 +223,13 @@ index 674081b..a1a55eb 100644
 +              local: writerIsLocal(settings),
 +              retryDelayMs: writerIsLocal(settings) ? 1500 : 400,
 +              ask: askText, signal: h.signal, onPhase,
-+              onProgress: (pct) => h.progress(pct),
++              onProgress: (pct, done, total) => { h.progress(pct); if (total) setProgressText((t) => t || `Translating… · ${done}/${total}`); },
 +            })) }
 +          : await writeCard({ kind, ...snapshot, ask, signal: h.signal, onPhase });
          h.signal.throwIfAborted();
          /* an older finished result for this card is superseded */
          for (const previous of activity.get()) {
-@@ -170,8 +219,8 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+@@ -170,8 +230,8 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
      }
    };
  
@@ -215,7 +240,7 @@ index 674081b..a1a55eb 100644
    const label = schema.label;
    const subtitle = running
      ? job.phase || "Writing…"
-@@ -220,12 +269,13 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+@@ -220,12 +280,13 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
                    {!running && <Button type="button" onClick={() => takeActivityResult(questionJob.id)}>Discard interview</Button>}
                  </div>
                ) : <>
@@ -232,7 +257,7 @@ index 674081b..a1a55eb 100644
                    />
                  </Field>
  
-@@ -242,6 +292,37 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+@@ -242,6 +303,37 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
                    </div>
                  )}
  
@@ -270,7 +295,7 @@ index 674081b..a1a55eb 100644
                  {current && (
                    <div className="space-y-1.5">
                      <p className="nv-label">Part</p>
-@@ -269,6 +350,11 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+@@ -269,6 +361,11 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
  
                  <Block>
                    <Row label="Written by" value={activityModelLabel(settings, writer)} onClick={() => setShowModel(true)} />
@@ -282,15 +307,24 @@ index 674081b..a1a55eb 100644
                    <ToggleRow title="Interview questions" sub="It asks a few questions before it writes."
                      on={interview} onClick={() => { setInterview(!interview); store({ interview: !interview }); }} />
                    <div className="nv-set-pad">
-@@ -294,6 +380,7 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+@@ -294,6 +391,7 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
                      {fileError && <p role="alert" className="nv-form-error">{fileError}</p>}
                    </>}
                    </div>
-+                  </>}
++                  </>
                  </Block>
                </>}
  
-@@ -323,13 +410,14 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+@@ -303,7 +401,7 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
+                 <div className="space-y-2">
+                   <div className="flex items-center gap-2" role="status">
+                     <PenLine size={13} className="shrink-0 text-[var(--nv-key)]" />
+-                    <p className="text-sm flex-1 min-w-0 truncate">{job.phase || "Writing…"}</p>
++                    <p className="text-sm flex-1 min-w-0 truncate">{progressText || job.phase || "Writing…"}{elapsed > 0 ? ` · ${elapsed}s` : ""}</p>
+                     {job.percent != null && <p className="nv-meta nv-num">{job.percent}%</p>}
+                     <Button type="button" size="sm" onClick={stop} className="shrink-0">Stop</Button>
+                   </div>
+@@ -323,13 +421,14 @@ export function AiFill({ kind, itemId = null, settings, current, onFill, onSetti
                  </div>
                ) : (
                  <AccBtn
@@ -794,7 +828,7 @@ index a39f524..d824ea4 100644
    return { writerModels: { ...(settings?.writerModels || {}), [providerOf(settings).id]: id } };
  }
 diff --git a/src/lib/cardStudio.js b/src/lib/cardStudio.js
-index 5ba112e..fe141c0 100644
+index 5ba112e..dceace4 100644
 --- a/src/lib/cardStudio.js
 +++ b/src/lib/cardStudio.js
 @@ -1,6 +1,7 @@
@@ -817,7 +851,7 @@ index 5ba112e..fe141c0 100644
    const answers = clarifications && `Interview answers (unanswered choices are yours):\n${JSON.stringify(clarifications)}`;
    const user = field ? partUser(schema, field, brief, context) : cardUser(schema, brief, context);
    const out = await askJson(field ? partSystem(schema, field, options) : cardSystem(schema, options),
-@@ -302,6 +306,622 @@ export async function writeCard({ kind, brief = "", current = null, part = null,
+@@ -302,6 +306,664 @@ export async function writeCard({ kind, brief = "", current = null, part = null,
    return { card, missing };
  }
  
@@ -927,6 +961,19 @@ index 5ba112e..fe141c0 100644
 +  for (const field of schema.fields) {
 +    if (part && field.key !== part) continue; /* Part scopes translation too */
 +    if (field.key === "tags") continue; /* one combined request, below */
++    if (field.key === "greetings" && Array.isArray(card.greetings)) {
++      /* opening texts are numbered so progress shows the real count;
++         their short labels go in one combined request, never one by one
++         (a card with 33 openings was 33 tiny label requests) */
++      const list = card.greetings;
++      list.forEach((g, i) => {
++        if (typeof g === "string") add(field, `Openings ${i + 1}/${list.length}`, g, (t) => { list[i] = t; });
++        else if (g && typeof g.text === "string") {
++          add(field, `Openings ${i + 1}/${list.length}`, g.text, (t) => { g.text = t; });
++        }
++      });
++      continue;
++    }
 +    walk(field, field.label, card[field.key], (t) => { card[field.key] = t; });
 +  }
 +  return units;
@@ -1302,17 +1349,23 @@ index 5ba112e..fe141c0 100644
 +  const tags = Array.isArray(card.tags) ? card.tags : [];
 +  const tagIndexes = (!scope || scope === "tags")
 +    ? tags.map((t, i) => [t, i]).filter(([t]) => typeof t === "string" && t.trim()) : [];
++  const greetingLabels = (!scope || scope === "greetings") && Array.isArray(card.greetings)
++    ? card.greetings.map((g, i) => [g, i]).filter(([g]) => g && typeof g === "object" && typeof g.label === "string" && g.label.trim())
++    : [];
 +  const note = instruction.trim();
 +  const wantAddition = !!(note && additionField && fieldOf(schema, additionField) && typeof card[additionField] === "string");
 +
 +  /* honest progress: every planned request (glossary, each chunk, tags,
 +     addition) is one unit, counted when it finishes — never a percent
 +     guessed from one reply's length, which sat at 5% for minutes */
++  /* the lorebook is not translated with the card and never even reaches
++     the identity/glossary context */
++  const { lorebook: _lore, ...contextCard } = card;
 +  const scopedNames = scope
-+    ? { name: card.name, [scope]: card[scope] } : card;
++    ? { name: card.name, [scope]: card[scope] } : contextCard;
 +  const total = (glossaryPlanned(properNamesOf(scopedNames).length, local) ? 1 : 0)
 +    + [...groups.values()].reduce((n, g) => n + translationChunks(g.text, chunkLimitFor(local)), 0)
-+    + (tagIndexes.length ? 1 : 0) + (wantAddition ? 1 : 0);
++    + (tagIndexes.length ? 1 : 0) + (greetingLabels.length ? 1 : 0) + (wantAddition ? 1 : 0);
 +  const progress = { done: 0, total };
 +  const unitDone = (n = 1) => {
 +    progress.done = Math.min(total, progress.done + n);
@@ -1320,7 +1373,7 @@ index 5ba112e..fe141c0 100644
 +  };
 +  onProgress?.(0, 0, total);
 +
-+  const translator = await makeTranslator(card, ask, {
++  const translator = await makeTranslator(contextCard, ask, {
 +    onPhase, signal, retryDelayMs, namesCard: scopedNames, onUnitDone: unitDone, local, progress,
 +  });
 +  const { identity, glossary, context, askOnce, askField, translateText } = translator;
@@ -1366,6 +1419,29 @@ index 5ba112e..fe141c0 100644
 +      translator.bump();
 +      tagIndexes.forEach(([, i], n) => { card.tags[i] = lines[n]; });
 +    } else mark("tags"); /* originals kept, reported */
++  });
++
++  /* opening labels: one combined request, line for line */
++  if (greetingLabels.length) jobs.push(async () => {
++    signal?.throwIfAborted?.();
++    onPhase?.(`Translating opening labels (${greetingLabels.length})… · ${progress.done}/${progress.total}${local ? " · waiting on local bridge" : ""}`);
++    const source = greetingLabels.map(([g]) => g.label.trim()).join("\n");
++    const user = `${context}\nField: Opening labels (greetings)\nTranslate each short opening label on its own line into Arabic. Keep numbers exactly as they are, keep the same number of lines in the same order, and return only the translated lines:\n<source>\n${source}\n</source>`;
++    const linesOf = (t) => (t ? t.split("\n").map((l) => l.trim()).filter(Boolean) : []);
++    let text = await askOnce(TRANSLATE_SYSTEM, user);
++    let lines = linesOf(text);
++    if (lines.length !== greetingLabels.length && !translator.timedOut()) {
++      if (retryDelayMs) await sleep(retryDelayMs);
++      signal?.throwIfAborted?.();
++      text = await askOnce(TRANSLATE_SYSTEM_SIMPLE,
++        `${user}\n\nYour previous attempt broke the line-for-line rule. Translate the labels again, same lines, same order. Return only the translated lines.`);
++      lines = linesOf(text);
++    }
++    unitDone(1);
++    if (lines.length === greetingLabels.length) {
++      translator.bump();
++      greetingLabels.forEach(([g], n) => { g.label = lines[n]; });
++    } else mark("greetings");
 +  });
 +
 +  /* remote endpoints take a few fields at once; a local bridge (AIS,
@@ -1440,7 +1516,7 @@ index 5ba112e..fe141c0 100644
  /* ---------- jobs ---------- */
  
  /* A studio job belongs to one kind and one item: owner.itemId is the card
-@@ -311,6 +931,9 @@ export const cardJobOf = (j, kind, itemId) => j.owner?.cardKind === kind && (j.o
+@@ -311,6 +973,9 @@ export const cardJobOf = (j, kind, itemId) => j.owner?.cardKind === kind && (j.o
  /* A finished job's result as form values: { part, values }. Results from
     writeCard are tagged; anything else (an older job) is read as a card. */
  export function resultFill(kind, result) {
@@ -2869,10 +2945,10 @@ index 253ac10..1e45a33 100644
  
 diff --git a/tests/translateScope.test.jsx b/tests/translateScope.test.jsx
 new file mode 100644
-index 0000000..8d0f0ed
+index 0000000..424d62a
 --- /dev/null
 +++ b/tests/translateScope.test.jsx
-@@ -0,0 +1,132 @@
+@@ -0,0 +1,161 @@
 +// @vitest-environment jsdom
 +/* corsfix5: Faithful translation hides nothing. Part, Interview questions
 +   and the writing prompt (Custom included) stay visible; Part scopes the
@@ -3004,6 +3080,35 @@ index 0000000..8d0f0ed
 +  expect(out.untranslated).toEqual([]);
 +  expect(glossaryCalls).toBe(0); /* short name list rides in context, no extra request */
 +  expect(phases.some((p) => /Translating .+ · \d+\/\d+ · waiting on local bridge/.test(p))).toBe(true);
++});
++
++it("card translation never touches the lorebook", async () => {
++  const lorebook = { name: "Book", entries: [{ comment: "Mira", content: "Secret lore text", keys: ["Mira"] }] };
++  const seen = [];
++  const spy = async (system, user) => { seen.push(user); return ask(system, user); };
++  const out = await translateCard({
++    kind: "characters", current: { ...current, lorebook }, concurrency: 3, ask: spy, retryDelayMs: 0,
++  });
++  expect(out.card.lorebook).toBeUndefined(); /* form keeps its own book; result never carries it */
++  expect(seen.join("\n")).not.toContain("Secret lore text");
++});
++
++it("opening labels batch into one request and texts are numbered", async () => {
++  const greetings = Array.from({ length: 33 }, (_, i) => ({ label: `Alternate ${i + 1}`, text: `Opening scene ${i + 1}` }));
++  const phases = [];
++  let labelRequests = 0;
++  const counting = async (system, user) => {
++    if (user.includes("Opening labels")) labelRequests += 1;
++    return ask(system, user);
++  };
++  const out = await translateCard({
++    kind: "characters", current: { ...current, greetings }, concurrency: 1, local: true,
++    ask: counting, retryDelayMs: 0, onPhase: (p) => phases.push(p),
++  });
++  expect(labelRequests).toBe(1);
++  expect(out.card.greetings).toHaveLength(33);
++  expect(phases.some((p) => p.includes("openings 33/33"))).toBe(true);
++  expect(phases.some((p) => p.includes("opening labels (33)"))).toBe(true);
 +});
 diff --git a/tests/translateSerious.test.js b/tests/translateSerious.test.js
 new file mode 100644
