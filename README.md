@@ -12,7 +12,7 @@ WebView, so a working endpoint fails with "Could not reach ...". Nova already
 ships a native `NovaHttp` plugin, but it was only used for allow-listed
 built-in providers marked `cors: false` (NVIDIA only).
 
-## The patch (`nova-corsfix3.patch`, supersedes `nova-corsfix2.patch`)
+## The patch (`nova-corsfix4.patch`, supersedes `nova-corsfix3.patch`)
 
 - On Android, every remote HTTPS provider request goes native first through
   `NovaHttp` (streaming, cancellable) or Capacitor native HTTP. No
@@ -72,3 +72,27 @@ page it opened from, and fixed surfaces take a zoom-compensated dvh height,
 so Filter and card details cannot escape above or below the screen from a
 scrolled Chub list. Opening a Chub card no longer flies a view-transition
 morph, and the list scroll place is restored on close.
+
+## Serious translation and per-entry lorebook translation (corsfix4)
+
+Faithful translation now carries the character with it: every request
+states the character's identity and gender, so Arabic pronouns, adjectives
+and tags agree (masculine tags on a female character were the fatal fault).
+Proper names are transliterated once into a glossary and imposed verbatim
+on every field, so a name cannot stay Latin in the description while the
+card name is Arabic. Nothing is softened: profanity, insults, boldness and
+roughness keep their strength; every point keeps its meaning, with no
+conversion, invention or commentary. Each result is audited before
+acceptance — numbers, macros and placeholders identical, paragraphs not
+collapsed, no leftover English, sane length — and a clear violation is
+retried once with the fault named; if it remains, the original is kept and
+the field reported. The optional-addition field chips appear only once an
+addition is written, with no default choice, and the panel returns to
+normal after a translation ends.
+
+The lorebook is not translated with the card. Inside the lorebook editor,
+a translate mark in front of each entry translates that entry alone —
+title and content under the same rules, activation keys keeping their
+originals with Arabic equivalents appended, settings untouched — with a
+visible working/done/failed status on the entry. There is no whole-book
+translation.
