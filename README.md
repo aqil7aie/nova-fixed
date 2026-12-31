@@ -1,7 +1,7 @@
 # Nova Fix
 
 Patch layer over [j-marchon/nova-ai](https://github.com/j-marchon/nova-ai)
-(pinned commit `fa28f22`, v2.0.0) that fixes custom provider endpoints being
+(pinned commit `cbb6601`, v2.0.1) that fixes custom provider endpoints being
 rejected inside the Android app.
 
 ## The bug
@@ -12,7 +12,7 @@ WebView, so a working endpoint fails with "Could not reach ...". Nova already
 ships a native `NovaHttp` plugin, but it was only used for allow-listed
 built-in providers marked `cors: false` (NVIDIA only).
 
-## The patch (`nova-corsfix8.patch`, supersedes `nova-corsfix7.patch`)
+## The patch (`nova-corsfix9.patch`, supersedes `nova-corsfix7.patch` on v2.0.1)
 
 - On Android, every remote HTTPS provider request goes native first through
   `NovaHttp` (streaming, cancellable) or Capacitor native HTTP. No
@@ -183,3 +183,14 @@ exactly as before corsfix6, with nothing new on the boot path. Everything
 else from corsfix6 stays: the merged card-and-lorebook translation, the
 lore-translation fault fixes, the streamed-thinking buffering and the
 flush top header.
+
+## Nova 2.0.1 and Fusha Arabic (corsfix9)
+
+The corsfix7 patch layer (native transport, faithful translation, Arabic
+interface with boot safety) rebased onto upstream v2.0.1, merging upstream's
+home-network native HTTP, linked pictures and stream meter with our opening
+pictures and Janitor text. The Arabic interface dictionary grew from 1911
+to 2157 entries (new 2.0.1 strings, error and toast text, sampler labels,
+counted-phrase patterns) and was converted from Iraqi dialect to Modern
+Standard Arabic. versionCode 49, version 2.0.1-corsfix9, same applicationId
+and signing key, so it installs over 2.0.0-corsfix7 keeping all data.
