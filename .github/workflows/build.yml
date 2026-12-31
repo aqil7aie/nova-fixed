@@ -10,8 +10,8 @@ jobs:
         run: |
           git clone https://github.com/j-marchon/nova-ai.git upstream
           cd upstream
-          git checkout fa28f22a0bb6e5af836050ab2de0ce88a01aa175
-          git apply ../nova-corsfix8.patch
+          git checkout cbb66011fc55a8c2040d59745a01fb58a8dde079
+          git apply ../nova-corsfix9.patch
           git diff --stat
       - uses: actions/setup-node@v4
         with:
